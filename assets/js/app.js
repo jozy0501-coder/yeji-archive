@@ -292,7 +292,7 @@
 
   function thumbFor(url) {
     var y = ytId(url);
-    if (y) return 'https://i.ytimg.com/vi/' + y + '/hqdefault.jpg';
+    if (y) return 'https://i.ytimg.com/vi/' + y + '/maxresdefault.jpg';
     var c = igCode(url);
     /* the legacy media route redirects to the post image and needs no token */
     if (c) return proxied('www.instagram.com/p/' + c + '/media/?size=l');
@@ -445,12 +445,16 @@
     return thumbFor(it.url);
   }
 
+  function isTall(label) {
+    return label === 'Instagram' || label === 'Threads' || label === 'TikTok';
+  }
+
   function previewHtml(it) {
     var d = detect(it.url);
     var thumb = thumbOf(it);
     var kind = KIND[d.label] || '링크';
     var loading = !thumb && it.metaState === 'loading';
-    var html = '<div class="pv' + (loading ? ' sk' : '') + '">';
+    var html = '<div class="pv' + (loading ? ' sk' : '') + (isTall(d.label) ? ' tall' : '') + '">';
     if (thumb) {
       html += '<img src="' + esc(thumb) + '" alt="" loading="lazy">';
     } else if (!loading) {
@@ -947,7 +951,7 @@
     $('dtNote').value = it.note || '';
 
     var pv = $('dtPv');
-    pv.className = 'dt-pv' + (!thumb && it.metaState === 'loading' ? ' sk' : '');
+    pv.className = 'dt-pv' + (!thumb && it.metaState === 'loading' ? ' sk' : '') + (isTall(d.label) ? ' tall' : '');
     if (thumb) {
       pv.innerHTML = '<img src="' + esc(thumb) + '" alt="">';
     } else if (it.metaState === 'loading') {
@@ -1884,6 +1888,10 @@
     $('list').addEventListener('error', function (e) {
       var img = e.target;
       if (!img || img.tagName !== 'IMG') return;
+      if (img.src.indexOf('/maxresdefault.jpg') > -1) {
+        img.src = img.src.replace('/maxresdefault.jpg', '/hqdefault.jpg');
+        return;
+      }
       if (!img.getAttribute('data-fb') && img.src.indexOf('images.weserv.nl') < 0) {
         img.setAttribute('data-fb', '1');
         img.src = proxied(img.src);
@@ -1902,6 +1910,10 @@
     $('dtPv').addEventListener('error', function (e) {
       var img = e.target;
       if (!img || img.tagName !== 'IMG') return;
+      if (img.src.indexOf('/maxresdefault.jpg') > -1) {
+        img.src = img.src.replace('/maxresdefault.jpg', '/hqdefault.jpg');
+        return;
+      }
       if (!img.getAttribute('data-fb') && img.src.indexOf('images.weserv.nl') < 0) {
         img.setAttribute('data-fb', '1');
         img.src = proxied(img.src);
