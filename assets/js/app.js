@@ -951,7 +951,7 @@
     $('dtNote').value = it.note || '';
 
     var pv = $('dtPv');
-    pv.className = 'dt-pv' + (!thumb && it.metaState === 'loading' ? ' sk' : '') + (isTall(d.label) ? ' tall' : '');
+    pv.className = 'dt-pv' + (!thumb && it.metaState === 'loading' ? ' sk' : '');
     if (thumb) {
       pv.innerHTML = '<img src="' + esc(thumb) + '" alt="">';
     } else if (it.metaState === 'loading') {
