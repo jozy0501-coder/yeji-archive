@@ -281,12 +281,20 @@
     return m ? m[1] : '';
   }
 
+  /* a plain <img> cannot read Instagram's media route from this origin, so
+     the post image is fetched server-side by a free image proxy */
+  function proxied(src) {
+    var bare = String(src || '').replace(/^https?:\/\//i, '');
+    if (!bare) return '';
+    return 'https://images.weserv.nl/?url=' + encodeURIComponent(bare) + '&w=800&output=jpg';
+  }
+
   function thumbFor(url) {
     var y = ytId(url);
     if (y) return 'https://i.ytimg.com/vi/' + y + '/hqdefault.jpg';
     var c = igCode(url);
     /* the legacy media route redirects to the post image and needs no token */
-    if (c) return 'https://www.instagram.com/p/' + c + '/media/?size=l';
+    if (c) return proxied('www.instagram.com/p/' + c + '/media/?size=l');
     return '';
   }
 
@@ -439,7 +447,7 @@
     var loading = !thumb && it.metaState === 'loading';
     var html = '<div class="pv' + (loading ? ' sk' : '') + '">';
     if (thumb) {
-      html += '<img src="' + esc(thumb) + '" alt="" loading="lazy" referrerpolicy="no-referrer">';
+      html += '<img src="' + esc(thumb) + '" alt="" loading="lazy">';
     } else if (!loading) {
       html += '<div class="pv-ph"><span class="mark" aria-hidden="true">' + esc(d.mark) + '</span>' +
         '<span class="lbl">' + esc(d.label) + '</span></div>';
@@ -931,7 +939,7 @@
     var pv = $('dtPv');
     pv.className = 'dt-pv' + (!thumb && it.metaState === 'loading' ? ' sk' : '');
     if (thumb) {
-      pv.innerHTML = '<img src="' + esc(thumb) + '" alt="" referrerpolicy="no-referrer">';
+      pv.innerHTML = '<img src="' + esc(thumb) + '" alt="">';
     } else if (it.metaState === 'loading') {
       pv.innerHTML = '';
     } else {
@@ -1861,10 +1869,16 @@
       else if (act === 'open') openDetail(id);
     });
 
-    /* a preview image that fails leaves a clean platform card behind */
+    /* a preview image that fails gets one more try through the image proxy,
+       then a clean platform card instead of a broken icon */
     $('list').addEventListener('error', function (e) {
       var img = e.target;
       if (!img || img.tagName !== 'IMG') return;
+      if (!img.getAttribute('data-fb') && img.src.indexOf('images.weserv.nl') < 0) {
+        img.setAttribute('data-fb', '1');
+        img.src = proxied(img.src);
+        return;
+      }
       var card = img.closest('.card');
       if (!card) return;
       var it = byId(card.getAttribute('data-id'));
@@ -1872,6 +1886,23 @@
       it.thumb = '';
       it.metaState = 'fail';
       persist(it);
+      render();
+    }, true);
+
+    $('dtPv').addEventListener('error', function (e) {
+      var img = e.target;
+      if (!img || img.tagName !== 'IMG') return;
+      if (!img.getAttribute('data-fb') && img.src.indexOf('images.weserv.nl') < 0) {
+        img.setAttribute('data-fb', '1');
+        img.src = proxied(img.src);
+        return;
+      }
+      var it = detailId ? byId(detailId) : null;
+      if (!it) return;
+      it.thumb = '';
+      it.metaState = 'fail';
+      persist(it);
+      paintDetail();
       render();
     }, true);
 
