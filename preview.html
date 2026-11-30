@@ -13,7 +13,7 @@
   }
   .stage { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
   .phone {
-    width: 380px; height: 820px;
+    width: 390px; height: 844px;
     padding: 9px;
     box-sizing: content-box;
     border-radius: 50px;
@@ -22,7 +22,7 @@
     transform-origin: center center;
   }
   iframe {
-    width: 380px; height: 820px;
+    width: 390px; height: 844px;
     border: 0; display: block; background: #fff;
     border-radius: 41px; overflow: hidden;
   }
@@ -38,7 +38,7 @@
   (function () {
     var phone = document.getElementById('phone');
     function fit() {
-      var s = Math.min(1, (window.innerWidth - 48) / 398, (window.innerHeight - 48) / 838);
+      var s = Math.min(1, (window.innerWidth - 48) / 408, (window.innerHeight - 48) / 862);
       phone.style.transform = 'scale(' + s + ')';
     }
     window.addEventListener('resize', fit);

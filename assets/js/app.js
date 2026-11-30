@@ -231,6 +231,7 @@
     var u = safeUrl(url);
     if (!u) return '';
     var d = detect(url);
+    if (d.label === 'Instagram' && /\/(reel|reels)\//.test(u.pathname)) return 'Instagram 릴스';
     var query = u.searchParams.get('query') || u.searchParams.get('q') || '';
     if (/naver\.com$|naver\.me$/.test(u.hostname) && /map/.test(u.hostname) && query) {
       return decodeURIComponent(query.replace(/\+/g, ' '));
@@ -848,7 +849,7 @@
       return Promise.resolve(out);
     }
 
-    return reqText('https://api.allorigins.win/raw?url=' + encodeURIComponent(url), 9000)
+    return reqText('https://api.allorigins.win/raw?url=' + encodeURIComponent(url), 7000)
       .then(function (html) {
         if (!html || html.length < 200) return null;
         var img = metaProp(html, 'og:image') || metaProp(html, 'twitter:image');
@@ -867,7 +868,7 @@
       .then(function (got) {
         if (got) return got;
         /* last resort: microlink (a handful of requests a day on the free plan) */
-        return reqText('https://api.microlink.io/?url=' + encodeURIComponent(url) + '&meta=true', 9000)
+        return reqText('https://api.microlink.io/?url=' + encodeURIComponent(url) + '&meta=true', 7000)
           .then(function (txt) {
             var j = null;
             try { j = JSON.parse(txt); } catch (e) {}
