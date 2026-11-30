@@ -708,7 +708,6 @@ textarea.area { resize: none; min-height: 78px; line-height: 1.55; }
 .chip.on::after { content: ""; }
 .chips.grid { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
 .chips.grid .chip { font-size: 12.5px; padding: 8px 12px; }
-.chips.grid .chip.on::before { content: "\2713"; margin-right: 6px; font-size: 11px; font-weight: 700; }
 
 /* ---------- detail sheet ---------- */
 
