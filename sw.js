@@ -1,10 +1,10 @@
 /* Archive — offline shell. Pages come from the network first, assets from cache. */
-const CACHE = 'my-archive-v4-5';
+const CACHE = 'my-archive-v4-6';
 const SHELL = [
   './',
   './index.html',
-  './assets/css/style.css?v=12',
-  './assets/js/app.js?v=12',
+  './assets/css/style.css?v=13',
+  './assets/js/app.js?v=13',
   './manifest.json',
   './assets/icon-192.png',
   './assets/icon-512.png',

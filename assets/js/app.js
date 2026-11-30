@@ -547,6 +547,9 @@
     $('nInbox').textContent = c.inbox;
     $('nDone').textContent = c.done;
 
+    /* a filter whose tag no longer exists is dropped before the list is built */
+    if (tagFilter && usedTags().indexOf(tagFilter) < 0) tagFilter = '';
+
     $('tabInbox').classList.toggle('is-on', tab === 'inbox');
     $('tabDone').classList.toggle('is-on', tab === 'done');
     $('tabInbox').setAttribute('aria-selected', tab === 'inbox' ? 'true' : 'false');
