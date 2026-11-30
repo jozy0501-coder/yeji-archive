@@ -9,7 +9,7 @@ A quiet, monochrome link inbox: paste-free capture, a preview the moment it land
 - **Share links** — opening `?add=<text or URL>` or `?url=…&title=…&text=…` files the link straight into the inbox with the link pulled out of the share text. The parameters are cleared from the address bar after use.
 - **Backup** — `···` → JSON 백업 / 백업 가져오기, plus 완료 폴더 비우기.
 - **GitHub sync** — `···` → **GitHub 동기화** takes a fine-grained or classic token (repo `Contents: Read and write` on the private repo `jozy0501-coder/Test-`) and keeps `archive-data.json` on its `main` branch in step with the device. The token stays in this browser's localStorage, never in the URL. Items merge by id on `updatedAt` (newest wins) and removals travel as tombstones, so an item deleted on one device does not come back from the other. The tag list rides in the same file (`tags`, `tagsAt`); the later edit wins, and a file written before that field existed keeps the device's list. Sync runs on load, on returning to the app, and right after every add / edit / tag change / 저장 완료 / delete / 완료 폴더 비우기. The header pill shows `동기화됨` or `로컬 전용`; tap it to open the settings sheet.
-- **PWA** — installable, offline shell (`my-archive-v4-7`), data in IndexedDB on the device, plus the private repo when sync is on.
+- **PWA** — installable, offline shell (`my-archive-v4-8`), data in IndexedDB on the device, plus the private repo when sync is on.
 
 ## Files
 
@@ -18,7 +18,7 @@ index.html            app shell
 assets/css/style.css  monochrome styles
 assets/js/app.js      all app logic (no dependencies)
 manifest.json         PWA manifest
-sw.js                 service worker (cache: my-archive-v4-7)
+sw.js                 service worker (cache: my-archive-v4-8)
 preview.html          phone-frame preview of the app
 data/items.json       empty; the app no longer seeds data from it
 ```

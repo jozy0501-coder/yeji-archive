@@ -1171,16 +1171,19 @@
     $('dtTags').innerHTML = chips;
 
     var editBtn = $('dtTagEdit');
-    editBtn.textContent = tagEdit ? '완료' : '편집';
-    editBtn.setAttribute('aria-pressed', tagEdit ? 'true' : 'false');
+    if (editBtn) {
+      editBtn.textContent = tagEdit ? '완료' : '편집';
+      editBtn.setAttribute('aria-pressed', tagEdit ? 'true' : 'false');
+    }
 
     var missing = false;
     for (var m = 0; m < TAG_DEFAULTS.length; m++) {
       if (!hasTag(TAG_DEFAULTS[m])) { missing = true; break; }
     }
-    $('dtTagRestore').hidden = !(tagEdit && missing);
+    var restore = $('dtTagRestore');
+    if (restore) restore.hidden = !(tagEdit && missing);
     if (!tagEdit) tagHint('');
-    else if ($('dtTagHint').hidden) tagHint('지울 태그를 누르면 바로 지워져요 · 실행 취소할 수 있어요');
+    else if ($('dtTagHint') && $('dtTagHint').hidden) tagHint('지울 태그를 누르면 바로 지워져요 · 실행 취소할 수 있어요');
 
     var open = $('dtOpen');
     open.hidden = !it.url;
@@ -2188,13 +2191,13 @@
       if (tagEdit) removeTag(name);
       else toggleTag(name);
     });
-    $('dtTagEdit').addEventListener('click', function () {
+    $('dtTagEdit') && $('dtTagEdit').addEventListener('click', function () {
       tagEdit = !tagEdit;
       if (!tagEdit) closeTagAdd();
       paintDetail();
     });
-    $('dtTagRestore').addEventListener('click', restoreDefaultTags);
-    $('dtTagForm').addEventListener('submit', function (e) {
+    $('dtTagRestore') && $('dtTagRestore').addEventListener('click', restoreDefaultTags);
+    $('dtTagForm') && $('dtTagForm').addEventListener('submit', function (e) {
       e.preventDefault();
       addTag($('dtTagInput').value);
     });
