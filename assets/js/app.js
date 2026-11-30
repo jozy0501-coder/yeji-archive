@@ -79,8 +79,18 @@
   var ICONS = {
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
     chev: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
-    pencil: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M14.5 5.5l4 4"/></svg>',
     open: '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14.5V20H4V6h5.5"/></svg>'
+  };
+
+  /* the tag sheet offers these; nothing is typed by hand */
+  var TAGS = ['카페', '맛집', '쇼핑', '여행', '인테리어·소품', '뷰티·패션', '릴스·영상', '정보·참고', '집·살림', '운동·건강'];
+
+  var KIND = {
+    'YouTube': '영상', 'Instagram': '릴스', 'Threads': '스레드', 'TikTok': '영상', 'X': '글',
+    'Facebook': '글', 'Pinterest': '핀', '네이버 지도': '장소', '카카오맵': '장소',
+    '구글 지도': '장소', '애플 지도': '장소', '네이버 쇼핑': '상품', '무신사': '상품',
+    '29CM': '상품', '컬리': '상품', '쿠팡': '상품', '지그재그': '상품', '올리브영': '상품',
+    '네이버 블로그': '글', '브런치': '글', 'Notion': '페이지', '요기요': '가게', '배달의민족': '가게'
   };
 
   /* ------------------------------------------------------------------ *
@@ -90,11 +100,11 @@
   var items = [];
   var tab = 'inbox';
   var q = '';
+  var tagFilter = '';
   var db = null;
   var idbOk = false;
-  var formId = null;
-  var pendingPhoto = null;
-  var photoTouched = false;
+  var detailId = null;
+  var detailTimer = null;
   var saveId = null;
   var currentSheet = null;
   var confirmRun = null;
@@ -243,6 +253,63 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * previews — a thumbnail the moment a link lands, without a server of
+   * our own. YouTube and Instagram answer directly; other pages are read
+   * through CORS proxies, and anything that refuses gets a clean
+   * platform card instead of a broken image.
+   * ------------------------------------------------------------------ */
+
+  function ytId(url) {
+    var u = safeUrl(url);
+    if (!u) return '';
+    var h = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (h === 'youtu.be') return (u.pathname.split('/')[1] || '').slice(0, 20);
+    if (h === 'youtube.com' || h === 'm.youtube.com' || h === 'music.youtube.com') {
+      var v = u.searchParams.get('v');
+      if (v) return v.slice(0, 20);
+      var m = u.pathname.match(/\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{6,20})/);
+      if (m) return m[1];
+    }
+    return '';
+  }
+
+  function igCode(url) {
+    var u = safeUrl(url);
+    if (!u) return '';
+    if (!/(^|\.)instagram\.com$/.test(u.hostname.toLowerCase())) return '';
+    var m = u.pathname.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]{5,})/);
+    return m ? m[1] : '';
+  }
+
+  function thumbFor(url) {
+    var y = ytId(url);
+    if (y) return 'https://i.ytimg.com/vi/' + y + '/hqdefault.jpg';
+    var c = igCode(url);
+    /* the legacy media route redirects to the post image and needs no token */
+    if (c) return 'https://www.instagram.com/p/' + c + '/media/?size=l';
+    return '';
+  }
+
+  function absoluteUrl(src, base) {
+    var s = String(src || '').trim();
+    if (!s) return '';
+    try {
+      var u = new URL(s, base);
+      if (u.protocol === 'http:') u.protocol = 'https:';
+      if (u.protocol !== 'https:') return '';
+      return u.href;
+    } catch (e) { return ''; }
+  }
+
+  function cleanTitle(t) {
+    var s = String(t || '').replace(/\s+/g, ' ').trim();
+    s = s.replace(/\s*[:|\-·]\s*네이버\s*(블로그|포스트|카페|프리미엄콘텐츠)\s*$/i, '');
+    s = s.replace(/\s*[-–]\s*YouTube\s*$/i, '');
+    s = s.replace(/\s*[·|]\s*Instagram\s*$/i, '');
+    return s.slice(0, 120);
+  }
+
+  /* ------------------------------------------------------------------ *
    * storage
    * ------------------------------------------------------------------ */
 
@@ -326,13 +393,18 @@
     var url = normalizeUrl(raw.url || '');
     var title = String(raw.title || '').trim();
     if (!url && !title) return null;
+    var state = raw.metaState === 'loading' || raw.metaState === 'fail' || raw.metaState === 'done' ? raw.metaState : 'done';
     return {
       id: String(raw.id || uid()),
       url: url,
       title: title || autoTitle(url),
+      titleLocked: !!raw.titleLocked,
       note: String(raw.note || ''),
       tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 8) : parseTags(raw.tags),
       photo: typeof raw.photo === 'string' ? raw.photo : '',
+      thumb: typeof raw.thumb === 'string' ? raw.thumb : '',
+      site: typeof raw.site === 'string' ? raw.site : '',
+      metaState: state,
       status: raw.status === 'done' ? 'done' : 'inbox',
       savedTo: raw.savedTo && raw.savedTo.label ? { key: String(raw.savedTo.key || 'custom'), label: String(raw.savedTo.label) } : null,
       createdAt: raw.createdAt || new Date().toISOString(),
@@ -354,25 +426,49 @@
     return c;
   }
 
-  function itemHtml(it) {
+  function thumbOf(it) {
+    if (it.metaState === 'fail') return '';
+    if (it.thumb) return it.thumb;
+    return thumbFor(it.url);
+  }
+
+  function previewHtml(it) {
+    var d = detect(it.url);
+    var thumb = thumbOf(it);
+    var kind = KIND[d.label] || '링크';
+    var loading = !thumb && it.metaState === 'loading';
+    var html = '<div class="pv' + (loading ? ' sk' : '') + '">';
+    if (thumb) {
+      html += '<img src="' + esc(thumb) + '" alt="" loading="lazy" referrerpolicy="no-referrer">';
+    } else if (!loading) {
+      html += '<div class="pv-ph"><span class="mark" aria-hidden="true">' + esc(d.mark) + '</span>' +
+        '<span class="lbl">' + esc(d.label) + '</span></div>';
+    }
+    if (thumb) html += '<span class="pv-kind">' + esc(kind) + '</span>';
+    html += '</div>';
+    return html;
+  }
+
+  function cardHtml(it) {
     var d = detect(it.url);
     var done = it.status === 'done';
     var host = shortHost(it.url);
+    var nTags = (it.tags || []).length;
     var html = '';
 
-    html += '<article class="item" data-id="' + esc(it.id) + '">';
-    html += '<div class="item-body">';
+    html += '<article class="card" data-id="' + esc(it.id) + '">';
+    html += previewHtml(it);
+    html += '<div class="card-body">';
 
     html += '<div class="src">';
     html += '<span class="mark" aria-hidden="true">' + esc(d.mark) + '</span>';
     html += '<span class="src-label">' + esc(d.label) + '</span>';
     if (host) html += '<span class="host">' + esc(host) + '</span>';
-    html += '<button class="icon-btn edit-btn" data-act="edit" aria-label="수정" title="수정">' + ICONS.pencil + '</button>';
     html += '</div>';
 
-    html += '<h2 class="item-title">' + esc(it.title) + '</h2>';
-    if (it.note) html += '<p class="item-note">' + esc(it.note) + '</p>';
-    if (it.tags && it.tags.length) {
+    html += '<h2 class="card-title">' + esc(it.title) + '</h2>';
+    if (it.note) html += '<p class="card-note">' + esc(it.note) + '</p>';
+    if (nTags) {
       html += '<div class="tags">' + it.tags.map(function (t) { return '<span class="tag">#' + esc(t) + '</span>'; }).join('') + '</div>';
     }
 
@@ -383,21 +479,14 @@
 
     html += '<div class="acts">';
     if (done) {
-      html += '<button class="btn btn-line" data-act="back">대기로 되돌리기</button>';
+      html += '<button class="btn btn-line" data-act="back" type="button">대기로 되돌리기</button>';
     } else {
-      html += '<button class="btn btn-primary" data-act="done">저장 완료</button>';
+      html += '<button class="btn btn-primary" data-act="done" type="button">저장 완료</button>';
     }
-    if (it.url) {
-      html += '<a class="btn btn-plain" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">' + ICONS.open + '<span>열기</span></a>';
-    }
-    html += '<button class="btn btn-plain warn" data-act="delete">삭제</button>';
+    html += '<button class="btn btn-plain" data-act="open" type="button">' + (nTags ? '태그 ' + nTags : '분류') + '</button>';
     html += '</div>';
 
-    html += '</div>';
-    if (it.photo) {
-      html += '<div class="thumb"><img src="' + esc(it.photo) + '" alt="" loading="lazy"></div>';
-    }
-    html += '</article>';
+    html += '</div></article>';
     return html;
   }
 
@@ -405,6 +494,35 @@
     if (!q) return true;
     var hay = [it.title, it.note, (it.tags || []).join(' '), it.url, detect(it.url).label].join(' ').toLowerCase();
     return hay.indexOf(q) >= 0;
+  }
+
+  function usedTags() {
+    var seen = {};
+    var out = [];
+    items.forEach(function (it) {
+      (it.tags || []).forEach(function (t) {
+        if (t && !seen[t]) { seen[t] = 1; out.push(t); }
+      });
+    });
+    return out;
+  }
+
+  function paintFilters() {
+    var row = $('filterRow');
+    if (!row) return;
+    var used = usedTags();
+    if (!used.length) {
+      row.hidden = true;
+      if (tagFilter) tagFilter = '';
+      return;
+    }
+    row.hidden = false;
+    var html = '<button type="button" class="chip' + (tagFilter ? '' : ' on') + '" data-filter="" aria-pressed="' + (tagFilter ? 'false' : 'true') + '">전체</button>';
+    used.forEach(function (t) {
+      var on = tagFilter === t;
+      html += '<button type="button" class="chip' + (on ? ' on' : '') + '" data-filter="' + esc(t) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(t) + '</button>';
+    });
+    $('filterChips').innerHTML = html;
   }
 
   function render() {
@@ -418,6 +536,7 @@
     $('tabDone').setAttribute('aria-selected', tab === 'done' ? 'true' : 'false');
 
     var list = items.filter(function (it) { return it.status === (tab === 'done' ? 'done' : 'inbox'); });
+    if (tagFilter) list = list.filter(function (it) { return (it.tags || []).indexOf(tagFilter) >= 0; });
     list = list.filter(matches);
     list.sort(function (a, b) {
       var ka = tab === 'done' ? (a.completedAt || a.createdAt) : a.createdAt;
@@ -425,7 +544,8 @@
       return String(kb).localeCompare(String(ka));
     });
 
-    $('list').innerHTML = list.map(itemHtml).join('');
+    $('list').innerHTML = list.map(cardHtml).join('');
+    paintFilters();
     $('empty').hidden = list.length > 0;
     $('foot').hidden = items.length === 0;
 
@@ -433,12 +553,15 @@
       if (q) {
         $('emptyTitle').textContent = '검색 결과가 없어요';
         $('emptyText').innerHTML = '다른 말로 찾아보거나 검색을 지워 주세요.';
+      } else if (tagFilter) {
+        $('emptyTitle').textContent = '‘' + tagFilter + '’에 담긴 게 없어요';
+        $('emptyText').innerHTML = '카드를 눌러 태그를 붙이면<br>여기서 태그별로 모아 볼 수 있어요.';
       } else if (tab === 'done') {
         $('emptyTitle').textContent = '완료한 항목이 없어요';
         $('emptyText').innerHTML = '저장을 마친 링크에 <b>저장 완료</b>를 누르면<br>어디에 저장했는지와 함께 여기로 옮겨집니다.';
       } else {
         $('emptyTitle').textContent = '인박스가 비어 있어요';
-        $('emptyText').innerHTML = '공유한 링크를 붙여넣거나<br>아래 + 버튼으로 추가해 보세요.';
+        $('emptyText').innerHTML = '인스타·유튜브에서 링크를 복사한 뒤<br>아래 + 버튼을 누르면 바로 담깁니다.';
       }
     }
 
@@ -475,10 +598,12 @@
       $('scrim').classList.remove('on');
       document.body.classList.remove('locked');
     }
-    if (id === 'formSheet') {
-      formId = null;
-      pendingPhoto = null;
-      photoTouched = false;
+    if (id === 'pasteSheet') {
+      setPasteErr('');
+    }
+    if (id === 'detailSheet') {
+      saveDetailText();
+      detailId = null;
     }
   }
 
@@ -509,125 +634,386 @@
   }
 
   /* ------------------------------------------------------------------ *
-   * add / edit form
+   * add — the + button files the copied link at once. No form, no tag
+   * step: the title comes from the page, the preview fills in behind it.
    * ------------------------------------------------------------------ */
 
-  function updateUrlHint() {
-    var hint = $('urlHint');
-    var raw = $('fUrl').value.trim();
-    if (!raw) {
-      hint.hidden = true;
-      $('fTitle').placeholder = '비워두면 자동으로 채워요';
+  function quickAdd() {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      openPaste('', '붙여넣기 권한이 없어 직접 붙여넣어 주세요');
       return;
     }
-    var url = normalizeUrl(raw);
-    if (!url) {
-      hint.hidden = false;
-      hint.innerHTML = '<span style="color:#B3261E">주소 형식을 확인해 주세요</span>';
-      return;
-    }
-    var d = detect(url);
-    var guess = autoTitle(url);
-    hint.hidden = false;
-    hint.innerHTML = '<span class="mark">' + esc(d.mark) + '</span>' + esc(d.label) + ' · ' + esc(shortHost(url));
-    $('fTitle').placeholder = '비워두면 ‘' + guess + '’(으)로 저장돼요';
+    navigator.clipboard.readText().then(function (text) {
+      var url = extractUrl(text);
+      if (!url) {
+        openPaste(text || '', '클립보드에 링크가 없어요');
+        return;
+      }
+      addFromUrl(url);
+    }).catch(function () {
+      openPaste('', '클립보드를 읽지 못했어요');
+    });
   }
 
-  function showPhoto() {
-    var wrap = $('photoPreview');
-    if (pendingPhoto) {
-      $('photoImg').src = pendingPhoto;
-      wrap.hidden = false;
-      $('photoBtn').textContent = '사진 바꾸기';
-    } else {
-      $('photoImg').removeAttribute('src');
-      wrap.hidden = true;
-      $('photoBtn').textContent = '사진 추가';
+  function addFromUrl(rawUrl, opts) {
+    opts = opts || {};
+    var url = normalizeUrl(rawUrl);
+    if (!url) return null;
+
+    var dup = null;
+    for (var i = 0; i < items.length; i++) if (items[i].url === url) dup = items[i];
+    if (dup) {
+      tab = dup.status === 'done' ? 'done' : 'inbox';
+      tagFilter = '';
+      render();
+      openDetail(dup.id);
+      toast('이미 담겨 있어요');
+      return dup;
     }
+
+    var now = new Date().toISOString();
+    var it = normalizeItem({
+      id: uid(), url: url, title: opts.title || '', note: opts.note || '',
+      metaState: 'loading', status: 'inbox', createdAt: now, completedAt: null
+    });
+    if (!it) return null;
+    if (opts.title) it.titleLocked = true;
+
+    items.push(it);
+    persist(it);
+    tab = 'inbox';
+    if (q) { q = ''; $('searchInput').value = ''; }
+    tagFilter = '';
+    render();
+
+    if (shareFlow && !ghToken) toast('담았어요', '동기화 켜기', openSyncSheet);
+    else toast('담았어요 · 미리보기 불러오는 중');
+
+    loadMeta(it.id);
+    ghTouch();
+    return it;
   }
 
-  function openForm(id, prefill) {
-    var it = id ? byId(id) : null;
-    formId = it ? it.id : null;
-    pendingPhoto = it ? (it.photo || null) : null;
-    photoTouched = false;
+  function addNote(text) {
+    var t = cleanTitle(text);
+    if (!t) return null;
+    var it = normalizeItem({
+      id: uid(), url: '', title: t, note: '', metaState: 'fail',
+      status: 'inbox', createdAt: new Date().toISOString()
+    });
+    if (!it) return null;
+    it.titleLocked = true;
+    items.push(it);
+    persist(it);
+    tab = 'inbox';
+    tagFilter = '';
+    render();
+    toast('메모로 담았어요');
+    ghTouch();
+    return it;
+  }
 
-    $('formTitle').textContent = it ? '항목 수정' : '링크 추가';
-    $('fSave').textContent = it ? '저장' : '추가';
-    $('fUrl').value = it ? it.url : ((prefill && prefill.url) || '');
-    $('fTitle').value = it ? it.title : ((prefill && prefill.title) || '');
-    $('fTags').value = it ? (it.tags || []).join(', ') : ((prefill && prefill.tags) || '');
-    $('fNote').value = it ? it.note : ((prefill && prefill.note) || '');
-    setFormErr('');
-    showPhoto();
-    updateUrlHint();
-    openSheet('formSheet');
+  /* --- paste fallback ------------------------------------------------ */
+
+  function openPaste(prefill, msg) {
+    $('pUrl').value = prefill || '';
+    $('pasteSub').textContent = msg || '클립보드를 읽지 못했어요';
+    setPasteErr('');
+    openSheet('pasteSheet');
     setTimeout(function () {
-      var first = (!it && prefill && prefill.url) ? $('fTitle') : $('fUrl');
-      try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); }
-    }, 300);
+      try { $('pUrl').focus({ preventScroll: true }); } catch (e) { $('pUrl').focus(); }
+    }, 280);
   }
 
-  function setFormErr(msg) {
-    var e = $('formErr');
+  function setPasteErr(msg) {
+    var e = $('pasteErr');
+    if (!e) return;
     if (!msg) { e.hidden = true; e.textContent = ''; return; }
     e.hidden = false;
     e.textContent = msg;
   }
 
-  function submitForm(e) {
+  function submitPaste(e) {
     if (e) e.preventDefault();
-    var rawUrl = $('fUrl').value.trim();
-    var url = normalizeUrl(rawUrl);
-    if (rawUrl && !url) {
-      setFormErr('링크 주소를 확인해 주세요. https://로 시작하는 주소만 저장할 수 있어요.');
+    var raw = $('pUrl').value.trim();
+    var url = extractUrl(raw) || normalizeUrl(raw);
+    if (!url) {
+      setPasteErr('링크를 찾지 못했어요. https://로 시작하는 주소를 넣어 주세요.');
+      $('pUrl').focus();
       return;
     }
-    var title = $('fTitle').value.trim();
-    if (!title && !url) {
-      setFormErr('링크나 제목 중 하나는 넣어 주세요.');
-      return;
-    }
-    if (!title) title = autoTitle(url);
-    var tags = parseTags($('fTags').value);
-    var note = $('fNote').value.trim();
-    var now = new Date().toISOString();
-    var editing = !!formId;
+    $('pUrl').value = '';
+    closeSheet('pasteSheet');
+    addFromUrl(url);
+  }
 
-    if (editing) {
-      var item = byId(formId);
-      if (!item) { closeSheet('formSheet'); return; }
-      item.url = url;
-      item.title = title;
-      item.note = note;
-      item.tags = tags;
-      if (photoTouched) item.photo = pendingPhoto || '';
-      item.updatedAt = now;
-      persist(item);
-      closeSheet('formSheet');
-      render();
-      toast('수정했어요');
-      ghTouch();
+  function pasteFromClipboard() {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      $('pUrl').focus();
+      toast('길게 눌러 링크를 붙여넣어 주세요');
       return;
     }
-
-    var fresh = normalizeItem({
-      id: uid(), url: url, title: title, note: note, tags: tags, photo: pendingPhoto || '',
-      status: 'inbox', savedTo: null, createdAt: now, completedAt: null
+    navigator.clipboard.readText().then(function (text) {
+      var url = extractUrl(text);
+      if (!url) { toast('클립보드에 링크가 없어요'); return; }
+      $('pUrl').value = url;
+      setPasteErr('');
+    }).catch(function () {
+      $('pUrl').focus();
+      toast('길게 눌러 링크를 붙여넣어 주세요');
     });
-    items.push(fresh);
-    persist(fresh);
-    closeSheet('formSheet');
-    tab = 'inbox';
-    if (q) { q = ''; $('searchInput').value = ''; }
-    render();
-    if (shareFlow && !ghToken) {
-      toast('인박스에 추가했어요', '동기화 켜기', openSyncSheet);
-    } else {
-      toast('인박스에 추가했어요');
+  }
+
+  /* --- metadata ------------------------------------------------------ */
+
+  function reqText(url, ms) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        resolve(null);
+      }, ms || 8000);
+      fetch(url, { mode: 'cors', cache: 'no-store', credentials: 'omit' })
+        .then(function (r) { return r.ok ? r.text() : null; })
+        .then(function (t) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(t);
+        })
+        .catch(function () {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(null);
+        });
+    });
+  }
+
+  function metaProp(html, prop) {
+    if (!html) return '';
+    var tags = html.match(/<meta\b[^>]*>/gi) || [];
+    var low = prop.toLowerCase();
+    for (var i = 0; i < tags.length; i++) {
+      var t = tags[i];
+      if (t.toLowerCase().indexOf(low) < 0) continue;
+      var c = t.match(/content\s*=\s*("([^"]*)"|'([^']*)')/i);
+      if (c) return decEntities(c[2] !== undefined ? c[2] : c[3]);
     }
-    shareFlow = false;
+    return '';
+  }
+
+  function decEntities(s) {
+    if (!s || s.indexOf('&') < 0) return s || '';
+    var el = document.createElement('textarea');
+    el.innerHTML = s;
+    return el.value;
+  }
+
+  function fetchMeta(url) {
+    var out = { thumb: thumbFor(url), title: '', site: '' };
+    var y = ytId(url);
+
+    if (y) {
+      /* YouTube oEmbed answers directly to browsers through noembed */
+      return reqText('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + y), 7000)
+        .then(function (txt) {
+          var j = null;
+          try { j = JSON.parse(txt); } catch (e) {}
+          if (j && j.title) {
+            out.title = cleanTitle(j.title);
+            out.site = j.author_name ? 'YouTube · ' + j.author_name : 'YouTube';
+          }
+          return out;
+        });
+    }
+
+    if (igCode(url)) {
+      /* Instagram sends no CORS header for its caption; the media route still
+         hands back the post image, and the platform card covers the rest */
+      out.site = 'Instagram';
+      return Promise.resolve(out);
+    }
+
+    return reqText('https://api.allorigins.win/raw?url=' + encodeURIComponent(url), 9000)
+      .then(function (html) {
+        if (!html || html.length < 200) return null;
+        var img = metaProp(html, 'og:image') || metaProp(html, 'twitter:image');
+        var title = metaProp(html, 'og:title') || metaProp(html, 'twitter:title');
+        if (!title) {
+          var m = html.match(/<title[^>]*>([^<]{1,200})<\/title>/i);
+          if (m) title = m[1];
+        }
+        var site = metaProp(html, 'og:site_name');
+        if (!img && !title) return null;
+        out.thumb = img ? absoluteUrl(img, url) : '';
+        out.title = title ? cleanTitle(decEntities(title)) : '';
+        out.site = site ? decEntities(site).slice(0, 40) : '';
+        return out;
+      })
+      .then(function (got) {
+        if (got) return got;
+        /* last resort: microlink (a handful of requests a day on the free plan) */
+        return reqText('https://api.microlink.io/?url=' + encodeURIComponent(url) + '&meta=true', 9000)
+          .then(function (txt) {
+            var j = null;
+            try { j = JSON.parse(txt); } catch (e) {}
+            if (j && j.status === 'success' && j.data) {
+              if (j.data.image && j.data.image.url) out.thumb = absoluteUrl(j.data.image.url, url);
+              if (j.data.title) out.title = cleanTitle(j.data.title);
+              if (j.data.publisher) out.site = String(j.data.publisher).slice(0, 40);
+            }
+            return out;
+          });
+      });
+  }
+
+  function loadMeta(id) {
+    var it = byId(id);
+    if (!it || !it.url) return;
+    var asked = it.url;
+    fetchMeta(asked).then(function (m) {
+      var cur = byId(id);
+      if (!cur || cur.url !== asked) return;
+      if (m.thumb) cur.thumb = m.thumb;
+      if (m.title && !cur.titleLocked) cur.title = m.title;
+      if (m.site && !cur.site) cur.site = m.site;
+      cur.metaState = (m.thumb || m.title) ? 'done' : 'fail';
+      cur.updatedAt = new Date().toISOString();
+      persist(cur);
+      render();
+      if (currentSheet === 'detailSheet' && detailId === id) paintDetail();
+      ghTouch();
+    }).catch(function () {
+      var cur = byId(id);
+      if (!cur) return;
+      cur.metaState = 'fail';
+      persist(cur);
+      render();
+    });
+  }
+
+  function retryMeta() {
+    var it = detailId ? byId(detailId) : null;
+    if (!it) return;
+    it.metaState = 'loading';
+    it.thumb = '';
+    persist(it);
+    paintDetail();
+    render();
+    loadMeta(it.id);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * detail sheet — one tap on a card, then chips. Nothing typed for tags.
+   * ------------------------------------------------------------------ */
+
+  function openDetail(id) {
+    var it = byId(id);
+    if (!it) return;
+    detailId = id;
+    paintDetail();
+    openSheet('detailSheet');
+  }
+
+  function paintDetail() {
+    var it = detailId ? byId(detailId) : null;
+    if (!it) return;
+    var d = detect(it.url);
+    var thumb = thumbOf(it);
+    var kind = KIND[d.label] || '링크';
+
+    $('dtSub').textContent = it.url ? (d.label + ' · ' + shortHost(it.url)) : '메모';
+    $('dtName').value = it.title || '';
+    $('dtNote').value = it.note || '';
+
+    var pv = $('dtPv');
+    pv.className = 'dt-pv' + (!thumb && it.metaState === 'loading' ? ' sk' : '');
+    if (thumb) {
+      pv.innerHTML = '<img src="' + esc(thumb) + '" alt="" referrerpolicy="no-referrer">';
+    } else if (it.metaState === 'loading') {
+      pv.innerHTML = '';
+    } else {
+      pv.innerHTML = '<div class="pv-ph"><span class="mark" aria-hidden="true">' + esc(d.mark) + '</span>' +
+        '<span class="lbl">' + esc(kind) + '</span></div>';
+    }
+
+    var on = {};
+    (it.tags || []).forEach(function (t) { on[t] = 1; });
+    var list = TAGS.slice();
+    (it.tags || []).forEach(function (t) { if (list.indexOf(t) < 0) list.push(t); });
+    $('dtTags').innerHTML = list.map(function (t) {
+      return '<button type="button" class="chip' + (on[t] ? ' on' : '') + '" data-tag="' + esc(t) +
+        '" aria-pressed="' + (on[t] ? 'true' : 'false') + '">' + esc(t) + '</button>';
+    }).join('');
+
+    var open = $('dtOpen');
+    open.hidden = !it.url;
+    if (it.url) open.href = it.url;
+    $('dtDone').textContent = it.status === 'done' ? '대기로 되돌리기' : '완료로 이동';
+    $('dtRetry').hidden = !!thumb || it.metaState === 'loading';
+    $('dtPhotoBtn').textContent = it.photo ? '사진 바꾸기' : '사진 추가';
+    $('dtPhotoDel').hidden = !it.photo;
+    var img = $('dtPhotoImg');
+    if (it.photo) { img.src = it.photo; img.hidden = false; }
+    else { img.removeAttribute('src'); img.hidden = true; }
+  }
+
+  function toggleTag(tag) {
+    var it = detailId ? byId(detailId) : null;
+    if (!it) return;
+    var tags = (it.tags || []).slice();
+    var i = tags.indexOf(tag);
+    if (i >= 0) tags.splice(i, 1);
+    else {
+      if (tags.length >= 8) { toast('태그는 8개까지 붙일 수 있어요'); return; }
+      tags.push(tag);
+    }
+    it.tags = tags;
+    it.updatedAt = new Date().toISOString();
+    persist(it);
+    paintDetail();
+    render();
     ghTouch();
+  }
+
+  function queueDetailSave() {
+    clearTimeout(detailTimer);
+    detailTimer = setTimeout(function () { saveDetailText(); }, 500);
+  }
+
+  function saveDetailText(restoreEmpty) {
+    clearTimeout(detailTimer);
+    var it = detailId ? byId(detailId) : null;
+    if (!it) return;
+    var name = $('dtName').value.trim();
+    var note = $('dtNote').value.trim();
+    if (!name) {
+      if (restoreEmpty) { $('dtName').value = it.title || ''; return; }
+      name = it.title || autoTitle(it.url);
+    }
+    if (name === it.title && note === (it.note || '')) return;
+    it.title = name.slice(0, 120);
+    it.titleLocked = true;
+    it.note = note;
+    it.updatedAt = new Date().toISOString();
+    persist(it);
+    render();
+    ghTouch();
+  }
+
+  function detailPhoto(file) {
+    var it = detailId ? byId(detailId) : null;
+    if (!it || !file) return;
+    resizePhoto(file).then(function (data) {
+      it.photo = data;
+      it.updatedAt = new Date().toISOString();
+      persist(it);
+      paintDetail();
+      ghTouch();
+      if (data.length > 1024 * 1024) toast('사진이 커서 동기화가 느릴 수 있어요 (약 ' + mb(Math.round(data.length * 0.75)) + ')');
+    }).catch(function () { toast('사진을 불러오지 못했어요'); });
   }
 
   /* ------------------------------------------------------------------ *
@@ -772,6 +1158,9 @@
           ex.url = it.url; ex.title = it.title; ex.note = it.note; ex.tags = it.tags;
           ex.photo = it.photo || ex.photo; ex.status = it.status; ex.savedTo = it.savedTo;
           ex.completedAt = it.completedAt; ex.createdAt = it.createdAt;
+          ex.thumb = it.thumb || ex.thumb; ex.site = it.site || ex.site;
+          ex.titleLocked = it.titleLocked || ex.titleLocked;
+          ex.metaState = it.metaState;
           ex.updatedAt = now;
           unmarkDeleted(ex.id);
           persist(ex);
@@ -952,9 +1341,13 @@
       id: it.id,
       url: it.url || '',
       title: it.title || '',
+      titleLocked: !!it.titleLocked,
       note: it.note || '',
       tags: it.tags || [],
       photo: it.photo || '',
+      thumb: it.thumb || '',
+      site: it.site || '',
+      metaState: it.metaState || 'done',
       status: it.status === 'done' ? 'done' : 'inbox',
       savedTo: it.savedTo || null,
       createdAt: it.createdAt || null,
@@ -1389,7 +1782,9 @@
     if (!url && !title && rawAdd) title = rawAdd.trim();
 
     shareFlow = true;
-    openForm(null, { url: url, title: title, note: note });
+    if (url) addFromUrl(url, { title: title, note: note });
+    else if (title) addNote(title);
+    shareFlow = false;
 
     try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
   }
@@ -1402,7 +1797,7 @@
     $('tabInbox').addEventListener('click', function () { tab = 'inbox'; render(); });
     $('tabDone').addEventListener('click', function () { tab = 'done'; render(); });
 
-    $('fab').addEventListener('click', function () { openForm(null, null); });
+    $('fab').addEventListener('click', quickAdd);
 
     $('searchBtn').addEventListener('click', function () { toggleSearch(); });
     $('searchInput').addEventListener('input', function () {
@@ -1447,17 +1842,78 @@
       this.value = '';
     });
 
+    $('filterChips').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-filter]');
+      if (!b) return;
+      tagFilter = b.getAttribute('data-filter') || '';
+      render();
+    });
+
     $('list').addEventListener('click', function (e) {
+      var card = e.target.closest('.card');
+      if (!card) return;
+      var id = card.getAttribute('data-id');
       var btn = e.target.closest('button[data-act]');
-      if (!btn) return;
-      var art = btn.closest('.item');
-      if (!art) return;
-      var id = art.getAttribute('data-id');
+      if (!btn) { openDetail(id); return; }
       var act = btn.getAttribute('data-act');
       if (act === 'done') openSaveSheet(id);
-      if (act === 'edit') openForm(id, null);
-      if (act === 'delete') removeItem(id);
-      if (act === 'back') returnToInbox(id);
+      else if (act === 'back') returnToInbox(id);
+      else if (act === 'open') openDetail(id);
+    });
+
+    /* a preview image that fails leaves a clean platform card behind */
+    $('list').addEventListener('error', function (e) {
+      var img = e.target;
+      if (!img || img.tagName !== 'IMG') return;
+      var card = img.closest('.card');
+      if (!card) return;
+      var it = byId(card.getAttribute('data-id'));
+      if (!it) return;
+      it.thumb = '';
+      it.metaState = 'fail';
+      persist(it);
+      render();
+    }, true);
+
+    $('dtTags').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-tag]');
+      if (!b) return;
+      toggleTag(b.getAttribute('data-tag'));
+    });
+    $('dtName').addEventListener('input', queueDetailSave);
+    $('dtNote').addEventListener('input', queueDetailSave);
+    $('dtName').addEventListener('blur', function () { saveDetailText(true); });
+    $('dtNote').addEventListener('blur', function () { saveDetailText(); });
+    $('dtDone').addEventListener('click', function () {
+      var it = detailId ? byId(detailId) : null;
+      if (!it) return;
+      if (it.status === 'done') {
+        closeSheet('detailSheet');
+        returnToInbox(it.id);
+      }
+      openSaveSheet(it.id);
+    });
+    $('dtDel').addEventListener('click', function () {
+      var id = detailId;
+      if (!id) return;
+      closeSheet('detailSheet');
+      removeItem(id);
+    });
+    $('dtRetry').addEventListener('click', retryMeta);
+    $('dtPhotoBtn').addEventListener('click', function () { $('dtPhoto').click(); });
+    $('dtPhoto').addEventListener('change', function (e) {
+      var f = e.target.files && e.target.files[0];
+      detailPhoto(f);
+      e.target.value = '';
+    });
+    $('dtPhotoDel').addEventListener('click', function () {
+      var it = detailId ? byId(detailId) : null;
+      if (!it) return;
+      it.photo = '';
+      it.updatedAt = new Date().toISOString();
+      persist(it);
+      paintDetail();
+      ghTouch();
     });
 
     $('saveOpts').addEventListener('click', function (e) {
@@ -1486,35 +1942,16 @@
       if (e.key === 'Enter') { e.preventDefault(); $('customOk').click(); }
     });
 
-    $('itemForm').addEventListener('submit', submitForm);
-    $('fUrl').addEventListener('input', updateUrlHint);
-    $('fUrl').addEventListener('paste', function () {
+    $('pasteForm').addEventListener('submit', submitPaste);
+    $('pUrl').addEventListener('paste', function () {
       var self = this;
       setTimeout(function () {
         var url = extractUrl(self.value);
-        if (url) { self.value = url; updateUrlHint(); }
+        if (url) { self.value = url; setPasteErr(''); }
       }, 0);
     });
 
     $('pasteBtn').addEventListener('click', pasteFromClipboard);
-
-    $('photoBtn').addEventListener('click', function () { $('fPhoto').click(); });
-    $('fPhoto').addEventListener('change', function (e) {
-      var f = e.target.files && e.target.files[0];
-      if (!f) return;
-      resizePhoto(f).then(function (data) {
-        pendingPhoto = data;
-        photoTouched = true;
-        showPhoto();
-        if (data.length > 1024 * 1024) toast('사진이 커서 동기화가 느릴 수 있어요 (약 ' + mb(Math.round(data.length * 0.75)) + ')');
-      }).catch(function () { toast('사진을 불러오지 못했어요'); });
-      e.target.value = '';
-    });
-    $('photoRemove').addEventListener('click', function () {
-      pendingPhoto = null;
-      photoTouched = true;
-      showPhoto();
-    });
 
     $('confirmOk').addEventListener('click', function () {
       var fn = confirmRun;
@@ -1539,19 +1976,18 @@
       }
     });
 
-    // a paste anywhere while the add sheet is open fills the link
+    // a paste anywhere while the paste sheet is open fills the link
     document.addEventListener('paste', function (e) {
-      if (currentSheet !== 'formSheet') return;
+      if (currentSheet !== 'pasteSheet') return;
       var data = e.clipboardData || window.clipboardData;
       if (!data) return;
       var text = data.getData('text');
       var url = extractUrl(text);
       if (!url) return;
-      var target = document.activeElement;
-      if (target === $('fNote') || target === $('fTitle') || target === $('fTags')) return;
+      if (document.activeElement === $('pUrl')) return;
       e.preventDefault();
-      $('fUrl').value = url;
-      updateUrlHint();
+      $('pUrl').value = url;
+      setPasteErr('');
     });
 
     window.addEventListener('beforeinstallprompt', function (e) {
@@ -1573,24 +2009,6 @@
     window.addEventListener('focus', ghResume);
     window.addEventListener('online', ghResume);
     setInterval(ghResume, 60000);
-  }
-
-  function pasteFromClipboard() {
-    if (!navigator.clipboard || !navigator.clipboard.readText) {
-      $('fUrl').focus();
-      toast('길게 눌러 링크를 붙여넣어 주세요');
-      return;
-    }
-    navigator.clipboard.readText().then(function (text) {
-      var url = extractUrl(text);
-      if (!url) { toast('클립보드에 링크가 없어요'); return; }
-      $('fUrl').value = url;
-      updateUrlHint();
-      toast('링크를 붙여넣었어요');
-    }).catch(function () {
-      $('fUrl').focus();
-      toast('길게 눌러 링크를 붙여넣어 주세요');
-    });
   }
 
   function doInstall() {
@@ -1647,6 +2065,7 @@
       render();
       flushSyncUI();
       handleShare();
+      warmPreviews();
       registerSW();
       if (ghToken) ghSync();
     }).catch(function () {
@@ -1654,8 +2073,29 @@
       render();
       flushSyncUI();
       handleShare();
+      warmPreviews();
       registerSW();
       if (ghToken) ghSync();
+    });
+  }
+
+  /* fill in previews that never finished, plus older entries without one */
+  function warmPreviews() {
+    var todo = [];
+    items.forEach(function (it) {
+      if (!it.url) return;
+      if (it.metaState === 'loading') todo.push(it.id);
+      else if (!it.thumb && !it.titleLocked && (it.metaState !== 'fail')) todo.push(it.id);
+    });
+    todo.slice(0, 4).forEach(function (id, i) {
+      setTimeout(function () {
+        var it = byId(id);
+        if (!it) return;
+        it.metaState = 'loading';
+        persist(it);
+        render();
+        loadMeta(id);
+      }, 400 + i * 900);
     });
   }
 
@@ -1682,6 +2122,10 @@
       if (repo) ghRepo = repo;
       ghAuthFail = false;
       return saveSyncSettings();
-    }
+    },
+    add: function (url) { return addFromUrl(url); },
+    open: function (id) { openDetail(id); },
+    tag: function (id, t) { detailId = id; toggleTag(t); },
+    filters: function () { return { tag: tagFilter, used: usedTags() }; }
   };
 })();

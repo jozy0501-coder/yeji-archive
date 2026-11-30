@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>Archive</title>
-<meta name="description" content="링크를 모아두고 저장한 곳을 표시하는 미니멀 인박스">
+<meta name="description" content="링크를 담아 두고, 미리보기로 확인하고, 태그로 분류하는 미니멀 인박스">
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#FFFFFF">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -14,11 +14,11 @@
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="./assets/favicon.png">
-<link rel="stylesheet" href="./assets/css/style.css?v=6">
+<link rel="stylesheet" href="./assets/css/style.css?v=8">
 <script>
   window.__errs = [];
   addEventListener('error', function (e) { window.__errs.push(String((e && e.message) || e)); });
-  addEventListener('unhandledrejection', function (e) { window.__errs.push('promise: ' + String(e && e.reason)); });
+  addEventListener('unhandledrejection', function (e) { window.__errs.push('reason: ' + String(e && e.reason)); });
 </script>
 </head>
 <body>
@@ -48,6 +48,10 @@
     </div>
   </div>
 
+  <div class="head-in filters" id="filterRow" hidden>
+    <div class="chips row" id="filterChips" role="group" aria-label="태그 필터"></div>
+  </div>
+
   <div class="head-in search-row" id="searchRow" hidden>
     <input id="searchInput" type="search" placeholder="제목 · 메모 · 태그 검색" aria-label="검색" autocomplete="off" spellcheck="false">
   </div>
@@ -58,65 +62,85 @@
   <div class="empty" id="empty" hidden>
     <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="M4 13.5V19h16v-5.5M4 13.5l2-8h12l2 8M4 13.5h5l1 2h4l1-2h5"/></svg>
     <h2 id="emptyTitle">인박스가 비어 있어요</h2>
-    <p id="emptyText">공유한 링크를 붙여넣거나<br>아래 + 버튼으로 추가해 보세요.</p>
+    <p id="emptyText">인스타·유튜브에서 링크를 복사한 뒤<br>아래 + 버튼을 누르면 바로 담깁니다.</p>
   </div>
   <p class="foot" id="foot" hidden>모든 기록은 이 기기에만 저장됩니다</p>
 </main>
 
-<button class="fab" id="fab" aria-label="링크 추가">
+<button class="fab" id="fab" aria-label="복사한 링크 담기">
   <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
 </button>
 
 <div class="scrim" id="scrim"></div>
 
-<!-- Add / edit -->
-<section class="sheet" id="formSheet" role="dialog" aria-modal="true" aria-labelledby="formTitle" aria-hidden="true">
+<!-- Paste fallback: only when the clipboard cannot be read -->
+<section class="sheet" id="pasteSheet" role="dialog" aria-modal="true" aria-labelledby="pasteTitle" aria-hidden="true">
   <div class="sheet-in">
     <div class="grab"></div>
     <div class="sheet-head">
-      <h2 id="formTitle">링크 추가</h2>
+      <div class="head-text">
+        <h2 id="pasteTitle">링크 붙여넣기</h2>
+        <p class="sub" id="pasteSub">클립보드를 읽지 못했어요</p>
+      </div>
       <button class="icon-btn" data-close aria-label="닫기">
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
-    <form id="itemForm" novalidate>
+    <form id="pasteForm" novalidate>
       <div class="field">
-        <label class="lab" for="fUrl">링크</label>
+        <label class="lab" for="pUrl">링크</label>
         <div class="with-btn">
-          <input class="inp" id="fUrl" type="text" inputmode="url" placeholder="https://" autocomplete="off" spellcheck="false">
+          <input class="inp" id="pUrl" type="text" inputmode="url" placeholder="https://" autocomplete="off" spellcheck="false">
           <button type="button" class="btn btn-line" id="pasteBtn">붙여넣기</button>
         </div>
-        <p class="hint" id="urlHint" hidden></p>
+        <p class="hint">공유 문구에 섞여 있어도 링크만 찾아 담아요</p>
       </div>
-      <div class="field">
-        <label class="lab" for="fTitle">제목</label>
-        <input class="inp" id="fTitle" type="text" maxlength="80" placeholder="비워두면 자동으로 채워요" autocomplete="off">
-      </div>
-      <div class="field">
-        <label class="lab" for="fTags">태그</label>
-        <input class="inp" id="fTags" type="text" maxlength="120" placeholder="쉼표로 구분 (예: 카페, 성수)" autocomplete="off">
-      </div>
-      <div class="field">
-        <label class="lab" for="fNote">메모</label>
-        <textarea class="inp area" id="fNote" rows="3" placeholder="기억할 점을 적어두세요"></textarea>
-      </div>
-      <div class="field">
-        <span class="lab">사진</span>
-        <div class="photo-row">
-          <input id="fPhoto" type="file" accept="image/*" hidden>
-          <button type="button" class="btn btn-line" id="photoBtn">사진 추가</button>
-          <div class="photo-preview" id="photoPreview" hidden>
-            <img id="photoImg" alt="">
-            <button type="button" class="photo-x" id="photoRemove" aria-label="사진 빼기">×</button>
-          </div>
-        </div>
-      </div>
-      <p class="err" id="formErr" hidden></p>
+      <p class="err" id="pasteErr" hidden></p>
       <div class="form-actions">
         <button type="button" class="btn btn-line" data-close>취소</button>
-        <button type="submit" class="btn btn-primary grow" id="fSave">추가</button>
+        <button type="submit" class="btn btn-primary grow">담기</button>
       </div>
     </form>
+  </div>
+</section>
+
+<!-- Detail: preview, tags, actions -->
+<section class="sheet" id="detailSheet" role="dialog" aria-modal="true" aria-labelledby="dtHead" aria-hidden="true">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <div class="head-text">
+        <h2 class="sr" id="dtHead">분류</h2>
+        <p class="sub" id="dtSub"></p>
+      </div>
+      <button class="icon-btn" data-close aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <div class="dt-pv" id="dtPv"></div>
+
+    <label class="sr" for="dtName">제목</label>
+    <input class="dt-name" id="dtName" type="text" maxlength="120" autocomplete="off" placeholder="제목">
+    <label class="sr" for="dtNote">메모</label>
+    <textarea class="dt-note" id="dtNote" rows="2" placeholder="메모 (선택)"></textarea>
+
+    <p class="lab" id="dtTagLab">태그</p>
+    <div class="chips grid" id="dtTags" role="group" aria-labelledby="dtTagLab"></div>
+
+    <div class="dt-photo">
+      <input id="dtPhoto" type="file" accept="image/*" hidden>
+      <button type="button" class="btn btn-plain" id="dtPhotoBtn">사진 추가</button>
+      <button type="button" class="btn btn-plain" id="dtPhotoDel" hidden>사진 빼기</button>
+      <button type="button" class="btn btn-plain" id="dtRetry" hidden>미리보기 다시</button>
+      <img id="dtPhotoImg" alt="" hidden>
+    </div>
+
+    <div class="dt-acts">
+      <a class="btn btn-line" id="dtOpen" href="#" target="_blank" rel="noopener noreferrer">원본 링크 열기</a>
+      <button type="button" class="btn btn-primary grow" id="dtDone">완료로 이동</button>
+    </div>
+    <button type="button" class="btn btn-plain warn dt-del" id="dtDel">삭제</button>
   </div>
 </section>
 
@@ -169,10 +193,14 @@
     </div>
     <div class="info-body">
       <dl>
+        <dt>담기</dt>
+        <dd>링크를 복사해 두고 <b>+</b>를 누르면 인박스에 바로 담기고, 미리보기가 뒤에서 채워집니다. 클립보드를 읽지 못하면 붙여넣기 화면이 대신 열립니다.</dd>
+        <dt>분류</dt>
+        <dd>카드를 한 번 누르면 태그 칩이 나옵니다. 글자를 쓰지 않고 칩만 눌러 분류하고, 위쪽 태그로 모아 볼 수 있어요.</dd>
         <dt>흐름</dt>
         <dd>대기 중에 쌓아 두고, 실제로 저장한 뒤 <b>저장 완료</b>를 눌러 어디에 저장했는지 표시하면 완료 폴더로 옮겨집니다.</dd>
         <dt>공유 링크</dt>
-        <dd><code>?add=주소</code> 또는 <code>?url=주소&amp;title=제목</code>으로 열면 추가 화면이 바로 열립니다. 공유 텍스트에 섞인 링크도 찾아냅니다.</dd>
+        <dd><code>?add=주소</code> 또는 <code>?url=주소&amp;title=제목</code>으로 열면 바로 담깁니다. 공유 텍스트에 섞인 링크도 찾아냅니다.</dd>
         <dt>저장 위치</dt>
         <dd>기록은 이 브라우저 안(IndexedDB)에 저장되고, <b>··· → GitHub 동기화</b>를 켜면 비공개 저장소에도 함께 보관되어 사파리와 홈 화면 앱이 같은 목록을 봅니다. <b>··· → JSON으로 백업</b>으로 파일로도 남겨 두세요.</dd>
         <dt>홈 화면</dt>
@@ -241,6 +269,6 @@
   <button id="toastAct" hidden></button>
 </div>
 
-<script src="./assets/js/app.js?v=6"></script>
+<script src="./assets/js/app.js?v=8"></script>
 </body>
 </html>
