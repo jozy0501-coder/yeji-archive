@@ -10,6 +10,7 @@
   var DB_VER = 1;
   var STORE = 'items';
   var LS_KEY = 'yejiArchive:v2:items';
+  var TAG_LS = 'yejiArchive:v4:tags';
 
   var SAVE_TARGETS = [
     { key: 'naver-map', label: '네이버 지도', mark: 'N' },
@@ -82,8 +83,11 @@
     open: '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14.5V20H4V6h5.5"/></svg>'
   };
 
-  /* the tag sheet offers these; nothing is typed by hand */
-  var TAGS = ['카페', '맛집', '쇼핑', '여행', '인테리어·소품', '뷰티·패션', '릴스·영상', '정보·참고', '집·살림', '운동·건강'];
+  /* the sheet starts with these ten; the list itself is the user's to add
+     to and delete from, and it travels with the sync file */
+  var TAG_DEFAULTS = ['카페', '맛집', '쇼핑', '여행', '인테리어·소품', '뷰티·패션', '릴스·영상', '정보·참고', '집·살림', '운동·건강'];
+  var TAG_MAX_LEN = 20;
+  var TAG_MAX = 40;
 
   var KIND = {
     'YouTube': '영상', 'Instagram': '릴스', 'Threads': '스레드', 'TikTok': '영상', 'X': '글',
@@ -101,6 +105,9 @@
   var tab = 'inbox';
   var q = '';
   var tagFilter = '';
+  var tags = TAG_DEFAULTS.slice();
+  var tagsAt = null;
+  var tagEdit = false;
   var db = null;
   var idbOk = false;
   var detailId = null;
@@ -251,6 +258,185 @@
       .map(function (t) { return t.trim(); })
       .filter(function (t) { return t && t.length <= 24; })
       .slice(0, 8);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * the tag list — ten to start with. The sheet can add a tag of the
+   * user's own or delete any chip, and the same list rides along in the
+   * sync file so Safari and the home-screen app show one set of chips.
+   * ------------------------------------------------------------------ */
+
+  function cleanTag(raw) {
+    var s = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+    s = s.replace(/^#+/, '').trim();
+    return s;
+  }
+
+  function indexOfTag(list, name) {
+    var low = cleanTag(name).toLowerCase();
+    for (var i = 0; i < list.length; i++) {
+      if (cleanTag(list[i]).toLowerCase() === low) return i;
+    }
+    return -1;
+  }
+
+  function hasTag(name) { return indexOfTag(tags, name) >= 0; }
+
+  /* a list from the sync file or a backup: trimmed, deduped, capped */
+  function sanitizeTagList(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (raw) {
+      var t = cleanTag(raw);
+      if (!t || t.length > TAG_MAX_LEN) return;
+      if (indexOfTag(out, t) < 0 && out.length < TAG_MAX) out.push(t);
+    });
+    return out;
+  }
+
+  function loadTags() {
+    try {
+      var raw = localStorage.getItem(TAG_LS);
+      var data = raw ? JSON.parse(raw) : null;
+      if (data && Array.isArray(data.list)) {
+        tags = sanitizeTagList(data.list);
+        tagsAt = data.updatedAt ? String(data.updatedAt) : null;
+      }
+    } catch (e) {}
+  }
+
+  function saveTags() {
+    try { localStorage.setItem(TAG_LS, JSON.stringify({ list: tags, updatedAt: tagsAt })); } catch (e) {}
+  }
+
+  function tagHint(msg, bad) {
+    var el = $('dtTagHint');
+    if (!el) return;
+    if (!msg) { el.hidden = true; el.textContent = ''; el.classList.remove('bad'); return; }
+    el.hidden = false;
+    el.textContent = msg;
+    el.classList.toggle('bad', !!bad);
+  }
+
+  function openTagAdd() {
+    var f = $('dtTagForm');
+    if (!f) return;
+    f.hidden = false;
+    tagHint('');
+    setTimeout(function () {
+      try { $('dtTagInput').focus({ preventScroll: true }); } catch (e) { $('dtTagInput').focus(); }
+    }, 80);
+  }
+
+  function closeTagAdd() {
+    var f = $('dtTagForm');
+    if (f) f.hidden = true;
+    var i = $('dtTagInput');
+    if (i) i.value = '';
+  }
+
+  function addTag(raw) {
+    var name = cleanTag(raw);
+    if (!name) { tagHint('태그 이름을 한 글자 이상 적어 주세요.', true); return false; }
+    if (name.length > TAG_MAX_LEN) {
+      tagHint('태그는 ' + TAG_MAX_LEN + '자까지 쓸 수 있어요. (' + name.length + '자)', true);
+      return false;
+    }
+    if (hasTag(name)) { tagHint('‘' + name + '’ 태그는 이미 있어요.', true); return false; }
+    if (tags.length >= TAG_MAX) { tagHint('태그는 ' + TAG_MAX + '개까지 만들 수 있어요.', true); return false; }
+
+    tags.push(name);
+    tagsAt = new Date().toISOString();
+    saveTags();
+
+    /* the new tag goes on the card in front of you straight away */
+    var it = detailId ? byId(detailId) : null;
+    var attached = false;
+    if (it) {
+      var list = (it.tags || []).slice();
+      if (list.length >= 8) {
+        toast('‘' + name + '’ 태그를 만들었어요 · 이 카드에는 8개가 이미 붙어 있어요');
+      } else {
+        list.push(name);
+        it.tags = list;
+        it.updatedAt = new Date().toISOString();
+        persist(it);
+        attached = true;
+        toast('‘' + name + '’ 태그를 만들고 붙였어요');
+      }
+    } else {
+      toast('‘' + name + '’ 태그를 만들었어요');
+    }
+
+    closeTagAdd();
+    paintDetail();
+    render();
+    ghTouch();
+    return attached ? name : true;
+  }
+
+  function removeTag(name) {
+    var at = indexOfTag(tags, name);
+    if (at < 0) return;
+    var label = tags[at];
+    var now = new Date().toISOString();
+
+    tags.splice(at, 1);
+    tagsAt = now;
+    saveTags();
+
+    /* no card keeps a tag that is no longer in the list */
+    var touched = [];
+    items.forEach(function (it) {
+      var list = it.tags || [];
+      var j = indexOfTag(list, label);
+      if (j < 0) return;
+      list.splice(j, 1);
+      it.tags = list;
+      it.updatedAt = now;
+      persist(it);
+      touched.push(it.id);
+    });
+
+    if (tagFilter && cleanTag(tagFilter).toLowerCase() === label.toLowerCase()) tagFilter = '';
+    tagHint('');
+    paintDetail();
+    render();
+    ghTouch();
+
+    toast('‘' + label + '’ 태그를 지웠어요', '실행 취소', function () {
+      tags.splice(Math.min(at, tags.length), 0, label);
+      tagsAt = new Date().toISOString();
+      saveTags();
+      var back = new Date().toISOString();
+      touched.forEach(function (id) {
+        var it = byId(id);
+        if (!it) return;
+        var list = it.tags || [];
+        if (indexOfTag(list, label) >= 0) return;
+        list.push(label);
+        it.tags = list;
+        it.updatedAt = back;
+        persist(it);
+      });
+      paintDetail();
+      render();
+      ghTouch();
+    });
+  }
+
+  function restoreDefaultTags() {
+    var added = 0;
+    TAG_DEFAULTS.forEach(function (t) {
+      if (!hasTag(t) && tags.length < TAG_MAX) { tags.push(t); added++; }
+    });
+    if (!added) { tagHint('기본 태그는 모두 있어요'); return; }
+    tagsAt = new Date().toISOString();
+    saveTags();
+    tagHint('');
+    paintDetail();
+    render();
+    ghTouch();
+    toast('기본 태그 ' + added + '개를 다시 넣었어요');
   }
 
   /* ------------------------------------------------------------------ *
@@ -938,6 +1124,9 @@
     var it = byId(id);
     if (!it) return;
     detailId = id;
+    tagEdit = false;
+    closeTagAdd();
+    tagHint('');
     paintDetail();
     openSheet('detailSheet');
   }
@@ -964,14 +1153,34 @@
         '<span class="lbl">' + esc(kind) + '</span></div>';
     }
 
-    var on = {};
-    (it.tags || []).forEach(function (t) { on[t] = 1; });
-    var list = TAGS.slice();
-    (it.tags || []).forEach(function (t) { if (list.indexOf(t) < 0) list.push(t); });
-    $('dtTags').innerHTML = list.map(function (t) {
-      return '<button type="button" class="chip' + (on[t] ? ' on' : '') + '" data-tag="' + esc(t) +
-        '" aria-pressed="' + (on[t] ? 'true' : 'false') + '">' + esc(t) + '</button>';
+    var sel = it.tags || [];
+    var list = tags.slice();
+    sel.forEach(function (t) { if (indexOfTag(list, t) < 0) list.push(t); });
+
+    var chips = list.map(function (t) {
+      if (tagEdit) {
+        return '<button type="button" class="chip chip-del" data-tag="' + esc(t) +
+          '" aria-label="' + esc(t) + ' 태그 지우기"><span>' + esc(t) +
+          '</span><span class="cx" aria-hidden="true">×</span></button>';
+      }
+      var on = indexOfTag(sel, t) >= 0;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-tag="' + esc(t) +
+        '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(t) + '</button>';
     }).join('');
+    chips += '<button type="button" class="chip chip-add" data-newtag="1">+ 새 태그</button>';
+    $('dtTags').innerHTML = chips;
+
+    var editBtn = $('dtTagEdit');
+    editBtn.textContent = tagEdit ? '완료' : '편집';
+    editBtn.setAttribute('aria-pressed', tagEdit ? 'true' : 'false');
+
+    var missing = false;
+    for (var m = 0; m < TAG_DEFAULTS.length; m++) {
+      if (!hasTag(TAG_DEFAULTS[m])) { missing = true; break; }
+    }
+    $('dtTagRestore').hidden = !(tagEdit && missing);
+    if (!tagEdit) tagHint('');
+    else if ($('dtTagHint').hidden) tagHint('지울 태그를 누르면 바로 지워져요 · 실행 취소할 수 있어요');
 
     var open = $('dtOpen');
     open.hidden = !it.url;
@@ -988,14 +1197,15 @@
   function toggleTag(tag) {
     var it = detailId ? byId(detailId) : null;
     if (!it) return;
-    var tags = (it.tags || []).slice();
-    var i = tags.indexOf(tag);
-    if (i >= 0) tags.splice(i, 1);
+    var tagsOfItem = (it.tags || []).slice();
+    var i = indexOfTag(tagsOfItem, tag);
+    var label = i >= 0 ? tagsOfItem[i] : tag;
+    if (i >= 0) tagsOfItem.splice(i, 1);
     else {
-      if (tags.length >= 8) { toast('태그는 8개까지 붙일 수 있어요'); return; }
-      tags.push(tag);
+      if (tagsOfItem.length >= 8) { toast('태그는 8개까지 붙일 수 있어요'); return; }
+      tagsOfItem.push(label);
     }
-    it.tags = tags;
+    it.tags = tagsOfItem;
     it.updatedAt = new Date().toISOString();
     persist(it);
     paintDetail();
@@ -1154,7 +1364,10 @@
    * ------------------------------------------------------------------ */
 
   function exportJson() {
-    var payload = { app: 'yeji-archive', version: 2, exportedAt: new Date().toISOString(), items: items };
+    var payload = {
+      app: 'yeji-archive', version: 3, exportedAt: new Date().toISOString(),
+      items: items, tags: tags, tagsAt: tagsAt
+    };
     var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -1173,6 +1386,13 @@
       try { data = JSON.parse(txt); } catch (e) { toast('JSON 파일을 읽을 수 없어요'); return; }
       var arr = Array.isArray(data) ? data : (data && data.items);
       if (!Array.isArray(arr)) { toast('백업 파일 형식이 아니에요'); return; }
+      if (!Array.isArray(data) && Array.isArray(data.tags)) {
+        tags = sanitizeTagList(data.tags);
+        tagsAt = data.tagsAt ? String(data.tagsAt) : new Date().toISOString();
+        saveTags();
+        closeTagAdd();
+        tagHint('');
+      }
       var added = 0, updated = 0;
       var now = new Date().toISOString();
       arr.forEach(function (raw) {
@@ -1316,7 +1536,8 @@
       if (Object.prototype.hasOwnProperty.call(del, k)) delSig.push(k + '@' + del[k]);
     }
     delSig.sort();
-    return itemsSig.join(',') + '|' + delSig.join(',');
+    var tSig = ((state && Array.isArray(state.tags)) ? state.tags : []).join('~') + '@' + ((state && state.tagsAt) || '');
+    return itemsSig.join(',') + '|' + delSig.join(',') + '|t:' + tSig;
   }
 
   function mergeState(localItems, localDel, remote) {
@@ -1358,7 +1579,19 @@
       }
       if (pick) out.push(pick);
     }
-    return { items: out, deleted: del };
+
+    /* the tag list is one value, not a set of records: the later edit wins.
+       A file from before this field existed simply keeps the local list. */
+    var outTags = tags.slice();
+    var outTagsAt = tagsAt;
+    if (remote && Array.isArray(remote.tags)) {
+      var rTagsAt = String(remote.tagsAt || '');
+      if (rTagsAt > String(tagsAt || '')) {
+        outTags = sanitizeTagList(remote.tags);
+        outTagsAt = remote.tagsAt ? String(remote.tagsAt) : null;
+      }
+    }
+    return { items: out, deleted: del, tags: outTags, tagsAt: outTagsAt };
   }
 
   function cleanItem(it) {
@@ -1395,15 +1628,17 @@
   function buildPayload(state) {
     return {
       app: 'yeji-archive',
-      schema: 3,
+      schema: 4,
       updatedAt: new Date().toISOString(),
       items: ((state && state.items) || []).map(cleanItem),
-      deleted: pruneTombstones((state && state.deleted) || {})
+      deleted: pruneTombstones((state && state.deleted) || {}),
+      tags: ((state && Array.isArray(state.tags)) ? state.tags : tags).slice(0, TAG_MAX),
+      tagsAt: (state && state.tagsAt) || tagsAt || null
     };
   }
 
   function applyMerged(merged) {
-    var before = stateSig({ items: items, deleted: deleted });
+    var before = stateSig({ items: items, deleted: deleted, tags: tags, tagsAt: tagsAt });
     var after = stateSig(merged);
     if (before === after) return false;
 
@@ -1416,6 +1651,11 @@
     items = next;
     deleted = merged.deleted || {};
     writeDeleted();
+    if (Array.isArray(merged.tags)) {
+      tags = sanitizeTagList(merged.tags);
+      tagsAt = merged.tagsAt || tagsAt;
+      saveTags();
+    }
 
     if (idbOk) {
       next.forEach(function (it) {
@@ -1426,6 +1666,7 @@
     } else {
       lsSet(items);
     }
+    if (currentSheet === 'detailSheet') paintDetail();
     return true;
   }
 
@@ -1455,7 +1696,9 @@
       exists: true,
       items: out,
       deleted: del,
-      updatedAt: data.updatedAt || null
+      updatedAt: data.updatedAt || null,
+      tags: (!Array.isArray(data) && Array.isArray(data.tags)) ? sanitizeTagList(data.tags) : null,
+      tagsAt: (!Array.isArray(data) && data.tagsAt) ? String(data.tagsAt) : null
     };
   }
 
@@ -1526,7 +1769,12 @@
       .then(function (remote) {
         var merged = mergeState(items, deleted, remote);
         if (applyMerged(merged)) render();
-        var remoteSig = stateSig({ items: remote.items || [], deleted: remote.deleted || {} });
+        var remoteSig = stateSig({
+          items: remote.items || [],
+          deleted: remote.deleted || {},
+          tags: remote.tags || [],
+          tagsAt: remote.tagsAt || null
+        });
         var mergedSig = stateSig(merged);
         if (!remote.exists || mergedSig !== remoteSig) return ghPutRemote(merged, 0);
       })
@@ -1932,9 +2180,23 @@
     }, true);
 
     $('dtTags').addEventListener('click', function (e) {
+      var add = e.target.closest('button[data-newtag]');
+      if (add) { openTagAdd(); return; }
       var b = e.target.closest('button[data-tag]');
       if (!b) return;
-      toggleTag(b.getAttribute('data-tag'));
+      var name = b.getAttribute('data-tag');
+      if (tagEdit) removeTag(name);
+      else toggleTag(name);
+    });
+    $('dtTagEdit').addEventListener('click', function () {
+      tagEdit = !tagEdit;
+      if (!tagEdit) closeTagAdd();
+      paintDetail();
+    });
+    $('dtTagRestore').addEventListener('click', restoreDefaultTags);
+    $('dtTagForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      addTag($('dtTagInput').value);
     });
     $('dtName').addEventListener('input', queueDetailSave);
     $('dtNote').addEventListener('input', queueDetailSave);
@@ -2105,6 +2367,7 @@
    * ------------------------------------------------------------------ */
 
   function boot() {
+    loadTags();
     loadSyncSettings();
     bind();
     openDB().then(function (handle) {
@@ -2182,6 +2445,14 @@
     add: function (url) { return addFromUrl(url); },
     open: function (id) { openDetail(id); },
     tag: function (id, t) { detailId = id; toggleTag(t); },
-    filters: function () { return { tag: tagFilter, used: usedTags() }; }
+    filters: function () { return { tag: tagFilter, used: usedTags() }; },
+    tags: function () { return { list: tags.slice(), at: tagsAt, editing: tagEdit }; },
+    addTag: function (name) { return addTag(name); },
+    removeTag: function (name) { removeTag(name); },
+    restoreTags: restoreDefaultTags,
+    editTags: function (on) { tagEdit = !!on; paintDetail(); },
+    payload: function () {
+      return buildPayload({ items: items, deleted: deleted, tags: tags, tagsAt: tagsAt });
+    }
   };
 })();

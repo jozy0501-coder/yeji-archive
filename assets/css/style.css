@@ -709,6 +709,51 @@ textarea.area { resize: none; min-height: 78px; line-height: 1.55; }
 .chips.grid { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
 .chips.grid .chip { font-size: 12.5px; padding: 8px 12px; }
 
+/* the tag list edits itself: add a chip of your own, delete any chip */
+#detailSheet .tag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 18px;
+}
+#detailSheet .tag-head .lab { margin: 0; }
+.tag-edit {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 4px 2px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tag-edit:active { color: var(--ink); }
+.tag-edit[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+.chip.chip-add { border-style: dashed; background: transparent; color: var(--muted); }
+.chip.chip-del { background: #fff; border-color: var(--line); color: var(--ink); }
+.chip.chip-del .cx { font-size: 13px; line-height: 1; color: var(--faint); margin-left: 1px; }
+.chip.chip-del:active { border-color: #B11F1A; }
+.tag-add { display: flex; gap: 8px; margin-top: 10px; }
+.tag-add .inp { flex: 1; min-width: 0; font-size: 14px; padding-top: 9px; padding-bottom: 9px; }
+.tag-add .btn { flex: 0 0 auto; font-size: 12px; padding: 0 14px; border-radius: 10px; }
+.tag-hint { margin: 8px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--faint); }
+.tag-hint.bad { color: #B3261E; }
+.tag-restore {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--faint);
+  padding: 6px 0 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
 /* ---------- detail sheet ---------- */
 
 .sr {

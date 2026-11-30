@@ -14,7 +14,7 @@
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="./assets/favicon.png">
-<link rel="stylesheet" href="./assets/css/style.css?v=13">
+<link rel="stylesheet" href="./assets/css/style.css?v=14">
 <script>
   window.__errs = [];
   addEventListener('error', function (e) { window.__errs.push(String((e && e.message) || e)); });
@@ -125,8 +125,17 @@
     <label class="sr" for="dtNote">메모</label>
     <textarea class="dt-note" id="dtNote" rows="2" placeholder="메모 (선택)"></textarea>
 
-    <p class="lab" id="dtTagLab">태그</p>
+    <div class="tag-head">
+      <p class="lab" id="dtTagLab">태그</p>
+      <button type="button" class="tag-edit" id="dtTagEdit" aria-pressed="false">편집</button>
+    </div>
     <div class="chips grid" id="dtTags" role="group" aria-labelledby="dtTagLab"></div>
+    <form class="tag-add" id="dtTagForm" hidden>
+      <input class="inp" id="dtTagInput" type="text" maxlength="20" placeholder="새 태그 이름 (예: 안산)" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" aria-label="새 태그 이름">
+      <button type="submit" class="btn btn-line">추가</button>
+    </form>
+    <p class="tag-hint" id="dtTagHint" hidden></p>
+    <button type="button" class="tag-restore" id="dtTagRestore" hidden>기본 태그 복원</button>
 
     <div class="dt-photo">
       <input id="dtPhoto" type="file" accept="image/*" hidden>
@@ -196,7 +205,7 @@
         <dt>담기</dt>
         <dd>링크를 복사해 두고 <b>+</b>를 누르면 인박스에 바로 담기고, 미리보기가 뒤에서 채워집니다. 클립보드를 읽지 못하면 붙여넣기 화면이 대신 열립니다.</dd>
         <dt>분류</dt>
-        <dd>카드를 한 번 누르면 태그 칩이 나옵니다. 글자를 쓰지 않고 칩만 눌러 분류하고, 위쪽 태그로 모아 볼 수 있어요.</dd>
+        <dd>카드를 한 번 누르면 태그 칩이 나옵니다. 칩만 눌러 분류하고, 위쪽 태그로 모아 볼 수 있어요. <b>+ 새 태그</b>로 내 태그(예: 안산, 선물)를 만들고, <b>편집</b>을 누르면 칩에 × 가 붙어 지울 수 있습니다. 태그 목록은 동기화되어 사파리와 홈 화면 앱이 같은 칩을 봅니다.</dd>
         <dt>흐름</dt>
         <dd>대기 중에 쌓아 두고, 실제로 저장한 뒤 <b>저장 완료</b>를 눌러 어디에 저장했는지 표시하면 완료 폴더로 옮겨집니다.</dd>
         <dt>공유 링크</dt>
@@ -269,6 +278,6 @@
   <button id="toastAct" hidden></button>
 </div>
 
-<script src="./assets/js/app.js?v=13"></script>
+<script src="./assets/js/app.js?v=14"></script>
 </body>
 </html>
