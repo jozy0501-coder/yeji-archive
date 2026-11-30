@@ -402,11 +402,15 @@
     var title = String(raw.title || '').trim();
     if (!url && !title) return null;
     var state = raw.metaState === 'loading' || raw.metaState === 'fail' || raw.metaState === 'done' ? raw.metaState : 'done';
+    /* a title written by hand (or carried over from before v4) stays put */
+    var auto = autoTitle(url);
+    var locked = raw.titleLocked === true ||
+      (raw.titleLocked === undefined && !!title && !!url && title !== auto);
     return {
       id: String(raw.id || uid()),
       url: url,
-      title: title || autoTitle(url),
-      titleLocked: !!raw.titleLocked,
+      title: title || auto,
+      titleLocked: locked,
       note: String(raw.note || ''),
       tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 8) : parseTags(raw.tags),
       photo: typeof raw.photo === 'string' ? raw.photo : '',
@@ -885,7 +889,12 @@
       var cur = byId(id);
       if (!cur || cur.url !== asked) return;
       if (m.thumb) cur.thumb = m.thumb;
-      if (m.title && !cur.titleLocked) cur.title = m.title;
+      if (m.title && !cur.titleLocked) {
+        var lbl = detect(cur.url).label;
+        var vague = m.title === lbl || m.title.length < 3 ||
+          /^(네이버|네이버지도|네이버 지도|Instagram|YouTube|Threads|로그인|페이지를|Page not found)/i.test(m.title);
+        if (!vague) cur.title = m.title;
+      }
       if (m.site && !cur.site) cur.site = m.site;
       cur.metaState = (m.thumb || m.title) ? 'done' : 'fail';
       cur.updatedAt = new Date().toISOString();
