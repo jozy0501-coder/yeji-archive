@@ -2138,7 +2138,7 @@
     items.forEach(function (it) {
       if (!it.url) return;
       if (it.metaState === 'loading') todo.push(it.id);
-      else if (!it.thumb && !it.titleLocked && (it.metaState !== 'fail')) todo.push(it.id);
+      else if (!it.thumb && it.metaState !== 'fail') todo.push(it.id);
     });
     todo.slice(0, 4).forEach(function (id, i) {
       setTimeout(function () {
