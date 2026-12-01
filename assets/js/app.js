@@ -15,6 +15,8 @@
   var TAG_LS = 'yejiArchive:v4:tags';
   var GEM_LS = 'yejiArchive:v5:gemini';
   var SUM_TRIED_LS = 'yejiArchive:v6:summaryTried';
+  var ML_DOWN_LS = 'yejiArchive:v6:mlDown';
+  var ML_FAILS_LS = 'yejiArchive:v6:mlFails';
   var CAL_LS = 'yejiArchive:v6:calendar';
   var LEV_LS = 'yejiArchive:v6:localEvents';
   var EV_DEL_LS = 'yejiArchive:v6:deletedEvents';
@@ -2018,13 +2020,40 @@
     return cleanTitle(t).slice(0, 90);
   }
 
+  /* microlink has a small free quota. After a couple of misses it is put
+     aside for half an hour and the reader service answers instead, so the
+     app stops knocking on a door that is already closed. */
+  function mlDown() {
+    try {
+      var t = parseInt(localStorage.getItem(ML_DOWN_LS) || '0', 10) || 0;
+      return Date.now() - t < 30 * 60 * 1000;
+    } catch (e) { return false; }
+  }
+
+  function mlMiss() {
+    try {
+      var n = (parseInt(localStorage.getItem(ML_FAILS_LS) || '0', 10) || 0) + 1;
+      localStorage.setItem(ML_FAILS_LS, String(n));
+      if (n >= 2) localStorage.setItem(ML_DOWN_LS, String(Date.now()));
+    } catch (e) {}
+  }
+
+  function mlHit() {
+    try {
+      localStorage.removeItem(ML_FAILS_LS);
+      localStorage.removeItem(ML_DOWN_LS);
+    } catch (e) {}
+  }
+
   function microlinkIg(clean) {
+    if (mlDown()) return Promise.resolve({});
     return reqText('https://api.microlink.io/?url=' + encodeURIComponent(clean) + '&meta=true', 9000)
       .then(function (txt) {
         var j = null;
         try { j = JSON.parse(txt); } catch (e) {}
         var out = {};
-        if (!j || j.status !== 'success' || !j.data) return out;
+        if (!j || j.status !== 'success' || !j.data) { mlMiss(); return out; }
+        mlHit();
         var d = j.data;
         var author = String(d.author || '').trim();
         if (!author) {
