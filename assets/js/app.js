@@ -158,6 +158,7 @@
   var calMonth = null; /* first day of the month on screen */
   var calSel = null; /* 'YYYY-MM-DD' picked on the grid, or null */
   var editingEvent = null;
+  var backfillRunning = false;
 
   /* ------------------------------------------------------------------ *
    * github sync — the private repo holds the same list for Safari and the
@@ -638,8 +639,8 @@
        a platform placeholder like “Instagram 릴스” does not count as one */
     var auto = autoTitle(url);
     var placeholder = /^(Instagram(\s*(릴스|게시물))?|YouTube 영상|Threads 글|TikTok 영상)$/i.test(title);
-    var locked = raw.titleLocked === true ||
-      (raw.titleLocked === undefined && !!title && !!url && title !== auto && !placeholder);
+    var locked = !placeholder && (raw.titleLocked === true ||
+      (raw.titleLocked === undefined && !!title && !!url && title !== auto));
     return {
       id: String(raw.id || uid()),
       url: url,
@@ -2268,12 +2269,17 @@
 
   function backfillOne(it) {
     if (!it || !it.url) return Promise.resolve(false);
+
+    /* other sites go through the ordinary metadata path */
     if (!igCode(it.url)) {
-      /* other sites go through the ordinary metadata path */
-      loadMeta(it.id);
-      return Promise.resolve(false);
+      var had = String(it.summary || '').trim();
+      return loadMeta(it.id).then(function () {
+        var now = byId(it.id);
+        return !!(now && String(now.summary || '').trim() && !had);
+      }).catch(function () { return false; });
     }
-    var clean = cleanIgUrl(it.url);
+
+    var hadSummary = String(it.summary || '').trim();
     return instagramMeta(it.url).then(function (m) {
       var live = byId(it.id);
       if (!live) return false;
@@ -2281,6 +2287,7 @@
       if (m.title && !live.titleLocked) { live.title = m.title; changed = true; }
       if (m.site && !live.site) live.site = m.site;
       if (m.desc) summarizeInto(live, { desc: m.desc });
+      var gotSummary = !!String(live.summary || '').trim() && !hadSummary;
       if (changed) {
         live.updatedAt = new Date().toISOString();
         persist(live);
@@ -2288,11 +2295,12 @@
       render();
       if (currentSheet === 'detailSheet' && detailId === live.id) paintDetail();
       if (changed) ghTouch();
-      return changed;
+      return changed || gotSummary;
     }).catch(function () { return false; });
   }
 
   function backfillSummaries() {
+    if (backfillRunning) return;
     var tried = readSumTried();
     var now = Date.now();
     var cands = items.filter(function (it) {
@@ -2312,14 +2320,18 @@
     cands = cands.slice(0, 6);
     if (!cands.length) return;
 
+    backfillRunning = true;
     var i = 0;
     function next() {
-      if (i >= cands.length) return;
+      if (i >= cands.length) { backfillRunning = false; return; }
       var target = cands[i++];
       var live = byId(target.id);
       if (!live) return next();
-      markSumTried(live.id);
-      backfillOne(live).then(function () { setTimeout(next, 3200); });
+      backfillOne(live).then(function (ok) {
+        /* only a real answer is remembered, so a failed try comes back later */
+        if (ok) markSumTried(target.id);
+        setTimeout(next, 3200);
+      });
     }
     setTimeout(next, 2600);
   }
@@ -3677,6 +3689,7 @@
     }
     if (currentSheet === 'detailSheet') paintDetail();
     if (view === 'calendar') paintCalendar();
+    setTimeout(backfillSummaries, 4000);
     return true;
   }
 
