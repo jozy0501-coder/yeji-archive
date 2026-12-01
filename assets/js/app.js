@@ -1141,6 +1141,7 @@
     $('evDel').hidden = !ev;
     $('evDone').hidden = true;
     $('evSave').textContent = '저장';
+    $('evFields').hidden = false;
     $('evActions').hidden = false;
     $('evGcal').setAttribute('href', '#');
     openSheet('eventSheet');
@@ -1184,13 +1185,11 @@
     $('evErr').hidden = true;
     $('evGcal').setAttribute('href', gcalTemplate(ev));
     $('evDone').hidden = false;
-    $('evActions').hidden = true;
-    $('evDel').hidden = true;
+    $('evFields').hidden = true;
     calSel = null;
     calMonth = monthOf(ev.date);
     render();
     ghTouch();
-    toast(editingEvent ? '일정을 고쳤어요' : '일정을 저장했어요');
   }
 
   function removeLocalEvent(id) {
