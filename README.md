@@ -12,7 +12,7 @@ A quiet, monochrome personal archive: capture a copied link in one tap, classify
 - **저장 완료 / 완료** — an inbox item becomes 완료 with the place you saved it (네이버 지도, 유튜브, 인스타그램, 구매/장바구니, 메모/노션, 직접 입력), and the home feed can be narrowed to 모두 · 대기 중 · 완료.
 - **공유 링크** — `?add=<text or URL>` or `?url=…&title=…&text=…` files the link straight away, pulling it out of the share text.
 - **GitHub 동기화** — 설정 → **GitHub 동기화** takes a token (Contents: Read and write on the private repo `jozy0501-coder/Test-`) and keeps `archive-data.json` on `main` in step: `items` and `memos` merge by id on `updatedAt` (newest wins), removals travel as `deleted` / `deletedMemoIds` tombstones, and `tags` / `tagsAt` carry the chip list. A file written before `memos` existed still opens and simply keeps the device's notes.
-- **PWA** — installable, offline shell (`my-archive-v5-1`), data in IndexedDB on the device, plus the private repo when sync is on.
+- **PWA** — installable, offline shell (`my-archive-v5-2`), data in IndexedDB on the device, plus the private repo when sync is on.
 
 ## Files
 
@@ -21,7 +21,7 @@ index.html            app shell (header, four views, sheets, pill tab bar)
 assets/css/style.css  monochrome styles
 assets/js/app.js      all app logic (no dependencies)
 manifest.json         PWA manifest
-sw.js                 service worker (cache: my-archive-v5-1)
+sw.js                 service worker (cache: my-archive-v5-2)
 preview.html          phone-frame preview of the app
 data/items.json       empty; the app no longer seeds data from it
 ```

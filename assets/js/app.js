@@ -1821,7 +1821,12 @@
     recog.lang = 'ko-KR';
     recog.continuous = true;
     recog.interimResults = true;
+    var self = recog;
+    var startedNow = false;
+    var watchdog = null;
     recog.onstart = function () {
+      startedNow = true;
+      clearTimeout(watchdog);
       recOn = true;
       setMic(true);
       setVoiceState('듣고 있어요 · 다 말하면 버튼을 다시 눌러 주세요');
@@ -1845,17 +1850,30 @@
       else setVoiceState('받아쓰기를 멈췄어요 · 아래에 직접 입력해도 돼요');
     };
     recog.onend = function () {
-      if (!recog) return;
+      clearTimeout(watchdog);
+      if (recog !== self) return;
       recog = null;
       recOn = false;
       setMic(false);
       paintTranscript();
       if (voiceFinal) setVoiceState('다 말했으면 아래 메모에 저장을 눌러 주세요');
+      else if (!startedNow) setVoiceState('마이크가 바로 꺼졌어요 · 아래에 직접 입력해 주세요');
     };
     try { recog.start(); } catch (e) {
       recog = null;
       setVoiceState('마이크를 열지 못했어요 · 아래에 직접 입력해 주세요');
+      return;
     }
+    setVoiceState('마이크를 여는 중…');
+    /* a recognizer that never starts (no speech service, blocked mic) is
+       told apart from one that is simply listening */
+    watchdog = setTimeout(function () {
+      if (recog !== self || startedNow) return;
+      try { self.abort(); } catch (e) {}
+      if (recog === self) { recog = null; recOn = false; }
+      setMic(false);
+      setVoiceState('마이크가 응답하지 않아요 · 아래에 직접 입력해 주세요');
+    }, 2600);
   }
 
   function tidyText(t) {
