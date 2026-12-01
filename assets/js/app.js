@@ -2006,18 +2006,30 @@
     var lines = String(caption || '').split('\n');
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].replace(/^[^0-9A-Za-z가-힣]+/, '').replace(/\s+/g, ' ').trim();
-      if (line.length < 4) continue;
+      if (line.length < 6) continue;
       if (/^[─━=*_\-—]{3,}$/.test(line)) continue;
-      return line.length > 38 ? line.slice(0, 37).replace(/[\s,.;:·-]+$/, '') + '…' : line;
+      /* a bare handle is not a title */
+      if (/^[A-Za-z0-9._]+$/.test(line)) continue;
+      return line.length > 34 ? line.slice(0, 33).replace(/[\s,.;:·-]+$/, '') + '…' : line;
     }
     return '';
   }
 
+  /* the name only: profile names often carry a shop line after | or • */
+  function igAuthorName(author) {
+    var s = String(author || '').trim();
+    if (!s) return '';
+    s = s.split(/\s*[|•·]\s*/)[0].trim();
+    if (s.length > 18) s = s.slice(0, 17).replace(/[\s,.;:·-]+$/, '') + '…';
+    return s;
+  }
+
   function igTitle(author, caption) {
     var hook = igHook(caption);
-    if (!hook) return '';
-    var t = author ? author + ' — ' + hook : hook;
-    return cleanTitle(t).slice(0, 90);
+    var name = igAuthorName(author);
+    if (!hook) return name;
+    var t = name ? name + ' — ' + hook : hook;
+    return cleanTitle(t).slice(0, 80);
   }
 
   /* microlink has a small free quota. After a couple of misses it is put
