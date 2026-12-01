@@ -122,6 +122,12 @@
   var voiceInterim = '';
   var geminiKey = '';
   var voiceBusy = false;
+  var voiceMode = 'memo';
+  var voiceAuto = true;
+  var voiceQuery = '';
+  var voiceSearchSeq = 0;
+  var voiceSearchTimer = null;
+  var voiceKwCache = {};
   var tags = TAG_DEFAULTS.slice();
   var tagsAt = null;
   var tagEdit = false;
@@ -622,6 +628,8 @@
       title: title || auto,
       titleLocked: locked,
       note: String(raw.note || ''),
+      summary: String(raw.summary || '').slice(0, 400),
+      summaryLocked: raw.summaryLocked === true,
       tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 8) : parseTags(raw.tags),
       photo: typeof raw.photo === 'string' ? raw.photo : '',
       thumb: typeof raw.thumb === 'string' ? raw.thumb : '',
@@ -740,12 +748,21 @@
     return html;
   }
 
+  function visibleSummary(it) {
+    var s = String(it.summary || '').trim();
+    if (s.length < 8) return '';
+    var t = String(it.title || '').trim();
+    if (t && (s === t || (s.indexOf(t) === 0 && s.length <= t.length + 4))) return '';
+    return s;
+  }
+
   function cardHtml(it, opts) {
     opts = opts || {};
     var d = detect(it.url);
     var done = it.status === 'done';
     var host = shortHost(it.url);
     var nTags = (it.tags || []).length;
+    var summary = visibleSummary(it);
     var html = '';
 
     html += '<article class="card" data-id="' + esc(it.id) + '">';
@@ -759,6 +776,7 @@
     html += '</div>';
 
     html += '<h2 class="card-title">' + esc(it.title) + '</h2>';
+    if (summary) html += '<p class="card-sum">' + esc(summary) + '</p>';
     if (it.note) html += '<p class="card-note">' + esc(it.note) + '</p>';
     if (nTags) {
       html += '<div class="tags">' + it.tags.map(function (t) { return '<span class="tag">#' + esc(t) + '</span>'; }).join('') + '</div>';
@@ -1292,13 +1310,130 @@
     return el.value;
   }
 
+  function cleanSummaryText(raw) {
+    var s = String(raw || '')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/https?:\/\/\S+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    s = s.replace(/\s*(더\s*보기|더보기|자세히\s*보기|Read more|Show more)\s*$/i, '');
+    return s.slice(0, 600);
+  }
+
+  /* one to three tidy sentences out of a description */
+  function tidySummary(raw) {
+    var s = cleanSummaryText(raw);
+    if (!s) return '';
+    var re = /[^.!?。？！\n]+[.!?。？！]?/g;
+    var m;
+    var parts = [];
+    while ((m = re.exec(s))) {
+      var p = m[0].trim();
+      if (p) parts.push(p);
+    }
+    if (!parts.length) parts = [s];
+    var out = '';
+    for (var i = 0; i < parts.length && i < 3; i++) {
+      if (out && out.length + parts[i].length > 150) break;
+      out += (out ? ' ' : '') + parts[i];
+    }
+    if (!out) out = s.slice(0, 150);
+    out = out.replace(/[\s,;:·-]+$/, '');
+    if (out.length > 190) out = out.slice(0, 175).replace(/[\s,;:·-]+$/, '') + '…';
+    return out;
+  }
+
+  function readPageMeta(html, url) {
+    var out = {};
+    var img = metaProp(html, 'og:image') || metaProp(html, 'twitter:image');
+    var title = metaProp(html, 'og:title') || metaProp(html, 'twitter:title');
+    if (!title) {
+      var m = html.match(/<title[^>]*>([^<]{1,200})<\/title>/i);
+      if (m) title = m[1];
+    }
+    var site = metaProp(html, 'og:site_name');
+    var desc = metaProp(html, 'og:description') || metaProp(html, 'twitter:description') || metaProp(html, 'description');
+    if (img) out.thumb = absoluteUrl(img, url);
+    if (title) out.title = cleanTitle(decEntities(title));
+    if (site) out.site = decEntities(site).slice(0, 40);
+    if (desc) out.desc = cleanSummaryText(decEntities(desc));
+    return out;
+  }
+
+  /* microlink answers when a CORS proxy will not, and it carries the
+     description that the card's summary is written from */
+  function microlinkMeta(url) {
+    return reqText('https://api.microlink.io/?url=' + encodeURIComponent(url) + '&meta=true', 8000)
+      .then(function (txt) {
+        var j = null;
+        try { j = JSON.parse(txt); } catch (e) {}
+        var out = {};
+        if (j && j.status === 'success' && j.data) {
+          if (j.data.image && j.data.image.url) out.thumb = absoluteUrl(j.data.image.url, url);
+          if (j.data.title) out.title = cleanTitle(j.data.title);
+          if (j.data.publisher) out.site = String(j.data.publisher).slice(0, 40);
+          if (j.data.description) out.desc = cleanSummaryText(j.data.description);
+        }
+        return out;
+      })
+      .catch(function () { return {}; });
+  }
+
+  /* last resort for the summary: the reader service hands back the page as
+     plain text, so a site without og:description still gets a line or two */
+  function stripMarkdown(s) {
+    return String(s || '')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[*_`#>|\\]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function jinaText(url) {
+    /* YouTube and Instagram return their app shell, not prose */
+    if (ytId(url) || igCode(url) || /threads\.|tiktok\./.test(String(url))) return Promise.resolve({});
+    return reqText('https://r.jina.ai/' + url, 9000)
+      .then(function (txt) {
+        if (!txt) return {};
+        var out = {};
+        var lines = String(txt).split('\n');
+        var startAt = -1;
+        for (var i = 0; i < lines.length; i++) {
+          if (/^Title:\s*\S/i.test(lines[i]) && !out.title) {
+            out.title = cleanTitle(lines[i].replace(/^Title:\s*/i, '').trim());
+          }
+          if (/^Markdown Content:/i.test(lines[i])) { startAt = i; break; }
+        }
+        if (startAt < 0) return out;
+
+        var noisy = /(if playback|restarting your device|youtube home|sign in|log in|cookie|advertisement|skip to content|watch live|subscribe|share this|all rights reserved|javascript|여기로 연결됩니다|문서를 참고하십시오|동음이의)/i;
+        var picked = [];
+        var total = 0;
+        for (var k = startAt + 1; k < lines.length && total < 400; k++) {
+          var line = stripMarkdown(lines[k]);
+          if (line.length < 60) continue;
+          if (noisy.test(line)) continue;
+          var letters = (line.match(/[A-Za-z가-힣]/g) || []).length;
+          if (letters / line.length < 0.5) continue;
+          if (!/[.!?。？！]$/.test(line)) continue;
+          picked.push(line);
+          total += line.length;
+        }
+        var prose = cleanSummaryText(picked.join(' '));
+        if (prose) out.desc = prose.slice(0, 500);
+        return out;
+      })
+      .catch(function () { return {}; });
+  }
+
   function fetchMeta(url) {
-    var out = { thumb: thumbFor(url), title: '', site: '' };
+    var out = { thumb: thumbFor(url), title: '', site: '', desc: '' };
     var y = ytId(url);
 
-    if (y) {
-      /* YouTube oEmbed answers directly to browsers through noembed */
-      return reqText('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + y), 7000)
+    /* YouTube answers oEmbed directly; everything else goes through a proxy */
+    var start = y
+      ? reqText('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + y), 6000)
         .then(function (txt) {
           var j = null;
           try { j = JSON.parse(txt); } catch (e) {}
@@ -1306,48 +1441,67 @@
             out.title = cleanTitle(j.title);
             out.site = j.author_name ? 'YouTube · ' + j.author_name : 'YouTube';
           }
-          return out;
-        });
-    }
+        })
+        .catch(function () {})
+      : Promise.resolve();
 
     if (igCode(url)) {
-      /* Instagram sends no CORS header for its caption; the media route still
+      /* Instagram keeps its caption behind a login; the media route still
          hands back the post image, and the platform card covers the rest */
       out.site = 'Instagram';
-      return Promise.resolve(out);
+      return start.then(function () { return out; });
     }
 
-    return reqText('https://api.allorigins.win/raw?url=' + encodeURIComponent(url), 7000)
-      .then(function (html) {
-        if (!html || html.length < 200) return null;
-        var img = metaProp(html, 'og:image') || metaProp(html, 'twitter:image');
-        var title = metaProp(html, 'og:title') || metaProp(html, 'twitter:title');
-        if (!title) {
-          var m = html.match(/<title[^>]*>([^<]{1,200})<\/title>/i);
-          if (m) title = m[1];
-        }
-        var site = metaProp(html, 'og:site_name');
-        if (!img && !title) return null;
-        out.thumb = img ? absoluteUrl(img, url) : '';
-        out.title = title ? cleanTitle(decEntities(title)) : '';
-        out.site = site ? decEntities(site).slice(0, 40) : '';
-        return out;
+    return start
+      .then(function () {
+        return reqText('https://api.allorigins.win/raw?url=' + encodeURIComponent(url), 5500)
+          .then(function (html) {
+            if (!html || html.length < 200) return;
+            var page = readPageMeta(html, url);
+            if (page.thumb && !out.thumb) out.thumb = page.thumb;
+            if (page.title && !out.title) out.title = page.title;
+            if (page.site && !out.site) out.site = page.site;
+            if (page.desc) out.desc = page.desc;
+          })
+          .catch(function () {});
       })
-      .then(function (got) {
-        if (got) return got;
-        /* last resort: microlink (a handful of requests a day on the free plan) */
-        return reqText('https://api.microlink.io/?url=' + encodeURIComponent(url) + '&meta=true', 7000)
-          .then(function (txt) {
-            var j = null;
-            try { j = JSON.parse(txt); } catch (e) {}
-            if (j && j.status === 'success' && j.data) {
-              if (j.data.image && j.data.image.url) out.thumb = absoluteUrl(j.data.image.url, url);
-              if (j.data.title) out.title = cleanTitle(j.data.title);
-              if (j.data.publisher) out.site = String(j.data.publisher).slice(0, 40);
-            }
-            return out;
-          });
+      .then(function () {
+        if (out.desc && (out.thumb || !y)) return out;
+        return Promise.all([microlinkMeta(url), jinaText(url)]).then(function (both) {
+          var m = both[0] || {};
+          var j = both[1] || {};
+          if (!out.thumb && (m.thumb || j.thumb)) out.thumb = m.thumb || j.thumb;
+          if (!out.title && (m.title || j.title)) out.title = m.title || j.title;
+          if (!out.site && m.site) out.site = m.site;
+          if (!out.desc) out.desc = m.desc || j.desc || '';
+          return out;
+        });
       });
+  }
+
+  /* the summary kept on the card: description first, Gemini when a key is set */
+  function summarizeInto(cur, m) {
+    if (!m.desc || cur.summaryLocked) return;
+    var quick = tidySummary(m.desc);
+    if (quick && !cur.summary) {
+      cur.summary = quick;
+      cur.updatedAt = new Date().toISOString();
+      persist(cur);
+      render();
+      if (currentSheet === 'detailSheet' && detailId === cur.id) paintDetail();
+    }
+    if (!geminiKey) { if (quick) ghTouch(); return; }
+    geminiSummary(cur.title, m.desc).then(function (s) {
+      if (!s) return;
+      var live = byId(cur.id);
+      if (!live || live.summaryLocked) return;
+      live.summary = s;
+      live.updatedAt = new Date().toISOString();
+      persist(live);
+      render();
+      if (currentSheet === 'detailSheet' && detailId === live.id) paintDetail();
+      ghTouch();
+    }).catch(function () {});
   }
 
   function loadMeta(id) {
@@ -1371,6 +1525,7 @@
       render();
       if (currentSheet === 'detailSheet' && detailId === id) paintDetail();
       ghTouch();
+      summarizeInto(cur, m);
     }).catch(function () {
       var cur = byId(id);
       if (!cur) return;
@@ -1416,6 +1571,10 @@
     $('dtSub').textContent = it.url ? (d.label + ' · ' + shortHost(it.url)) : '메모';
     $('dtName').value = it.title || '';
     $('dtNote').value = it.note || '';
+    $('dtSummary').value = it.summary || '';
+    $('dtSumState').textContent = it.summaryLocked
+      ? (it.summary ? '직접 적음' : '')
+      : (it.summary ? '자동 요약 · 고칠 수 있어요' : '');
 
     var pv = $('dtPv');
     pv.className = 'dt-pv' + (!thumb && it.metaState === 'loading' ? ' sk' : '');
@@ -1502,14 +1661,20 @@
     if (!it) return;
     var name = $('dtName').value.trim();
     var note = $('dtNote').value.trim();
+    var summary = $('dtSummary').value.trim().slice(0, 400);
     if (!name) {
       if (restoreEmpty) { $('dtName').value = it.title || ''; return; }
       name = it.title || autoTitle(it.url);
     }
-    if (name === it.title && note === (it.note || '')) return;
+    if (name === it.title && note === (it.note || '') && summary === (it.summary || '')) return;
     it.title = name.slice(0, 120);
     it.titleLocked = true;
     it.note = note;
+    if (summary !== (it.summary || '')) {
+      it.summary = summary;
+      it.summaryLocked = true;
+      if ($('dtSumState')) $('dtSumState').textContent = summary ? '직접 적음' : '';
+    }
     it.updatedAt = new Date().toISOString();
     persist(it);
     render();
@@ -1772,22 +1937,225 @@
     voiceInterim = '';
     voiceTouched = false;
     lastTranscript = '';
+    voiceAuto = true;
+    voiceQuery = '';
+    clearTimeout(voiceSearchTimer);
     $('vText').value = '';
     $('vErr').hidden = true;
+    $('vResults').hidden = true;
+    $('vResults').innerHTML = '';
     $('vSave').disabled = false;
-    $('vSave').textContent = '메모에 저장';
-    $('vHint').innerHTML = geminiKey
-      ? 'Gemini 키로 제목과 문장을 다듬어 저장해요.'
-      : 'AI 정리용 Gemini 키는 <button type="button" class="linkish" data-key-link="1">설정</button>에서 넣을 수 있어요. 키가 없으면 받아쓴 내용을 정리해 그대로 저장해요.';
+    applyVoiceMode('memo');
     setVoiceState(srSupported() ? '버튼을 누르고 말해 주세요' : '이 브라우저는 받아쓰기를 지원하지 않아요 · 아래에 직접 입력해 주세요');
     setMic(false);
     openSheet('voiceSheet');
   }
 
+  /* ---- one sheet, two jobs: keep the memo, or look for something in it -- */
+
+  function applyVoiceMode(mode) {
+    voiceMode = mode === 'search' ? 'search' : 'memo';
+    var memoBtn = $('vmMemo');
+    var searchBtn = $('vmSearch');
+    if (memoBtn) {
+      memoBtn.classList.toggle('is-on', voiceMode === 'memo');
+      memoBtn.setAttribute('aria-selected', voiceMode === 'memo' ? 'true' : 'false');
+    }
+    if (searchBtn) {
+      searchBtn.classList.toggle('is-on', voiceMode === 'search');
+      searchBtn.setAttribute('aria-selected', voiceMode === 'search' ? 'true' : 'false');
+    }
+    $('vSave').textContent = voiceMode === 'memo' ? '메모에 저장' : '검색';
+    $('voiceTitle').textContent = voiceMode === 'memo' ? 'AI 음성 메모' : '아카이브 검색';
+    document.querySelector('#voiceSheet .sub').textContent = voiceMode === 'memo'
+      ? '말하면 받아 적고, 메모로 정리해요'
+      : '말하거나 적어서 저장한 것을 찾아요';
+    $('vText').placeholder = voiceMode === 'memo'
+      ? '여기에 받아쓰고, 직접 고쳐도 돼요'
+      : '무엇을 찾을지 말하거나 적어 보세요 (예: 안산 카페 찾아줘)';
+
+    if (voiceMode === 'memo') {
+      $('vResults').hidden = true;
+      $('vResults').innerHTML = '';
+      $('vHint').innerHTML = geminiKey
+        ? 'Gemini 키로 제목과 문장을 다듬어 저장해요.'
+        : 'AI 정리용 Gemini 키는 <button type="button" class="linkish" data-key-link="1">설정</button>에서 넣을 수 있어요. 키가 없으면 받아쓴 내용을 정리해 그대로 저장해요.';
+      if (!recOn) setVoiceState(srSupported() ? '버튼을 누르고 말해 주세요' : '이 브라우저는 받아쓰기를 지원하지 않아요 · 아래에 직접 입력해 주세요');
+    } else {
+      $('vHint').innerHTML = '제목·태그·요약·메모 전체에서 찾아요.' +
+        (geminiKey ? ' 비슷한 말까지 AI가 함께 찾아요.' : ' Gemini 키를 넣으면 비슷한 말까지 찾아요.');
+      runSearchSoon(0);
+    }
+  }
+
+  /* "안산 카페 찾아줘" is a search; anything else is a memo */
+  function splitIntent(raw) {
+    var text = String(raw || '').trim();
+    if (!text) return { search: false, query: '' };
+    var tail = /(찾아\s*줘|찾아\s*봐|찾아봐|찾아서\s*보여\s*줘|검색\s*해\s*줘|검색해\s*줘|검색해줘|검색|보여\s*줘|보여줘|알려\s*줘|알려줘|뭐였지|뭐였더라|뭐더라|있었는데|어디\s*있지|어디\s*있어)/;
+    if (!tail.test(text)) return { search: false, query: '' };
+    var q = text
+      .replace(/(내|제)\s*(아카이브|앨범|목록|저장한\s*것들?)\s*(에서|에|중에서|안에서)?/g, ' ')
+      .replace(/아카이브\s*(에서|에|중에서|안에서)?/g, ' ')
+      .replace(new RegExp(tail.source, 'g'), ' ')
+      .replace(/^\s*(좀|혹시|저기|그|내가|전에|저번에|지난번에)\s+/g, '')
+      .replace(/[?!.。？！]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { search: true, query: q };
+  }
+
+  function searchTerms(q) {
+    var stop = {
+      '좀': 1, '그': 1, '혹시': 1, '관련': 1, '관련된': 1, '내': 1, '저': 1, '내가': 1,
+      '저장한': 1, '것': 1, '것들': 1, '거': 1, '거야': 1, '있어': 1, '있나': 1, '뭐': 1, '뭘': 1
+    };
+    return String(q || '').toLowerCase().split(/\s+/).map(function (t) {
+      return t.replace(/(에서|에게|으로|로|을|를|이|가|은|는|의|에)$/, '').trim();
+    }).filter(function (t) { return t && !stop[t]; }).slice(0, 8);
+  }
+
+  function scoreFields(fields, terms, phrase) {
+    var score = 0;
+    var matchedAll = terms.length > 0;
+    terms.forEach(function (t) {
+      var s = 0;
+      for (var i = 0; i < fields.length; i++) {
+        if (!fields[i].text) continue;
+        if (fields[i].text.indexOf(t) >= 0) s += fields[i].weight;
+      }
+      if (!s) matchedAll = false;
+      score += s;
+    });
+    if (phrase && phrase.length > 1) {
+      for (var i = 0; i < fields.length; i++) {
+        if (fields[i].text && fields[i].text.indexOf(phrase) >= 0) score += Math.round(fields[i].weight * 0.8);
+      }
+    }
+    if (!score) return 0;
+    return matchedAll ? score : score * 0.55;
+  }
+
+  function collectHits(terms, phrase) {
+    var out = [];
+    items.forEach(function (it) {
+      var d = detect(it.url);
+      var fields = [
+        { text: String(it.title || '').toLowerCase(), weight: 6 },
+        { text: (it.tags || []).join(' ').toLowerCase(), weight: 5 },
+        { text: String(it.summary || '').toLowerCase(), weight: 4 },
+        { text: String(it.note || '').toLowerCase(), weight: 3 },
+        { text: (shortHost(it.url) + ' ' + d.label).toLowerCase(), weight: 3 },
+        { text: String(it.url || '').toLowerCase(), weight: 2 }
+      ];
+      var s = scoreFields(fields, terms, phrase);
+      if (!s) return;
+      out.push({
+        kind: 'item', id: it.id, score: s + (it.status === 'done' ? 0.4 : 0),
+        title: it.title || autoTitle(it.url),
+        sub: visibleSummary(it) || it.note || shortHost(it.url),
+        mark: d.mark
+      });
+    });
+    memos.forEach(function (m) {
+      var fields = [
+        { text: String(m.title || '').toLowerCase(), weight: 6 },
+        { text: String(m.text || '').toLowerCase(), weight: 3 }
+      ];
+      var s = scoreFields(fields, terms, phrase);
+      if (!s) return;
+      out.push({ kind: 'memo', id: m.id, score: s, title: m.title, sub: String(m.text || '').slice(0, 120), mark: 'M' });
+    });
+    out.sort(function (a, b) { return b.score - a.score; });
+    return out.slice(0, 12);
+  }
+
+  function paintHits(query, hits, note) {
+    var box = $('vResults');
+    box.hidden = false;
+    if (!hits.length) {
+      box.innerHTML = '<p class="v-empty">‘' + esc(query) + '’에 해당하는 항목을 찾지 못했어요.<br>' +
+        esc(note || '다른 말로 다시 찾아보세요.') + '</p>';
+      return;
+    }
+    var html = hits.map(function (h) {
+      return '<button type="button" class="v-hit" data-hit-kind="' + h.kind + '" data-hit-id="' + esc(h.id) + '">' +
+        '<span class="v-hit-mark' + (h.kind === 'memo' ? ' memo' : '') + '" aria-hidden="true">' + esc(h.mark) + '</span>' +
+        '<span class="v-hit-main"><span class="v-hit-t">' + esc(h.title) + '</span>' +
+        (h.sub ? '<span class="v-hit-s">' + esc(h.sub) + '</span>' : '') + '</span>' +
+        '<span class="v-hit-kind">' + (h.kind === 'memo' ? '메모' : '페이지') + '</span></button>';
+    }).join('');
+    if (note) html += '<p class="v-empty">' + esc(note) + '</p>';
+    box.innerHTML = html;
+  }
+
+  function runSearchSoon(delay) {
+    clearTimeout(voiceSearchTimer);
+    voiceSearchTimer = setTimeout(function () { runSearch(voiceQuery, true); }, delay || 0);
+  }
+
+  function runSearch(query, withAI) {
+    query = String(query || '').trim();
+    var box = $('vResults');
+    if (!query) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    var seq = ++voiceSearchSeq;
+    var terms = searchTerms(query);
+    var phrase = query.toLowerCase();
+    paintHits(query, collectHits(terms, phrase));
+    if (!withAI || !geminiKey) return;
+
+    var known = voiceKwCache[query];
+    if (known) {
+      paintHits(query, collectHits(terms.concat(known), phrase));
+      return;
+    }
+    paintHits(query, collectHits(terms, phrase), 'AI가 비슷한 말을 더 찾는 중…');
+    geminiKeywords(query).then(function (kw) {
+      voiceKwCache[query] = kw || [];
+      if (seq !== voiceSearchSeq) return;
+      if (!kw || !kw.length) { paintHits(query, collectHits(terms, phrase)); return; }
+      paintHits(query, collectHits(terms.concat(kw), phrase), 'AI가 찾은 비슷한 말: ' + kw.join(', '));
+    }).catch(function () {
+      if (seq === voiceSearchSeq) paintHits(query, collectHits(terms, phrase));
+    });
+  }
+
+  function onVoiceText() {
+    var text = $('vText').value.trim();
+    var intent = splitIntent(text);
+    if (voiceAuto && intent.search && voiceMode !== 'search') applyVoiceMode('search');
+    if (voiceMode !== 'search') return;
+    voiceQuery = intent.search ? intent.query : text;
+    if (!voiceQuery) voiceQuery = text;
+    runSearchSoon(320);
+  }
+
+  function openHit(btn) {
+    var kind = btn.getAttribute('data-hit-kind');
+    var id = btn.getAttribute('data-hit-id');
+    if (!id) return;
+    stopRec(true);
+    closeSheet('voiceSheet');
+    if (kind === 'memo') {
+      setView('memo');
+      openMemo(id);
+    } else {
+      setView('home');
+      openDetail(id);
+    }
+  }
+
   function paintTranscript() {
     var t = (voiceFinal + (voiceInterim ? ' ' + voiceInterim : '')).replace(/\s+/g, ' ').trim();
     lastTranscript = t;
-    if (!voiceTouched) $('vText').value = t;
+    if (!voiceTouched) {
+      $('vText').value = t;
+      if (t) onVoiceText();
+    }
   }
 
   function stopRec(quiet) {
@@ -1892,23 +2260,23 @@
       var m = s.match(/\{[\s\S]*\}/);
       if (m) { try { obj = JSON.parse(m[0]); } catch (e2) { obj = null; } }
     }
-    if (!obj || (!obj.title && !obj.memo)) throw new Error('정리 결과를 읽지 못했어요');
-    return { title: String(obj.title || '').trim(), memo: String(obj.memo || '').trim() };
+    return obj && typeof obj === 'object' ? obj : null;
   }
 
-  function geminiRefine(text) {
+  /* one model chain for every Gemini call: the first name that answers wins */
+  function geminiCall(prompt, maxTokens) {
     var models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
-    var prompt = '다음은 사용자가 마이크로 말한 메모를 받아쓴 글이다. 내용을 한국어로 다듬어 JSON 하나만 출력해라. ' +
-      '형식: {"title": "20자 이내 제목", "memo": "3~6줄로 정리한 메모"}. ' +
-      '원문에 없는 내용은 더하지 말고, 맞춤법과 중복만 고쳐라.\n\n원문:\n' + text;
-
     function attempt(i) {
       if (i >= models.length) return Promise.reject(new Error('모델 응답 없음'));
       var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + models[i] +
         ':generateContent?key=' + encodeURIComponent(geminiKey);
       var body = {
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 512, responseMimeType: 'application/json' }
+        generationConfig: {
+          temperature: 0.3,
+          maxOutputTokens: maxTokens || 512,
+          responseMimeType: 'application/json'
+        }
       };
       return fetch(url, {
         method: 'POST',
@@ -1928,12 +2296,47 @@
         return res.json().then(function (j) {
           var cand = (j.candidates || [])[0] || {};
           var parts = (cand.content || {}).parts || [];
-          var txt = (parts[0] || {}).text || '';
-          return parseGeminiJson(txt);
+          return (parts[0] || {}).text || '';
         });
       });
     }
     return attempt(0);
+  }
+
+  function geminiRefine(text) {
+    var prompt = '다음은 사용자가 마이크로 말한 메모를 받아쓴 글이다. 내용을 한국어로 다듬어 JSON 하나만 출력해라. ' +
+      '형식: {"title": "20자 이내 제목", "memo": "3~6줄로 정리한 메모"}. ' +
+      '원문에 없는 내용은 더하지 말고, 맞춤법과 중복만 고쳐라.\n\n원문:\n' + text;
+    return geminiCall(prompt, 512).then(function (txt) {
+      var obj = parseGeminiJson(txt);
+      if (!obj || (!obj.title && !obj.memo)) throw new Error('정리 결과를 읽지 못했어요');
+      return { title: String(obj.title || '').trim(), memo: String(obj.memo || '').trim() };
+    });
+  }
+
+  function geminiSummary(title, desc) {
+    if (!geminiKey || !desc) return Promise.resolve('');
+    var prompt = '다음 웹페이지 정보를 한국어 1~3줄 요약으로 만들어라. ' +
+      '페이지에 담긴 내용만 쓰고 추측은 하지 마라. 60~160자, 줄바꿈 없이 한 문단. ' +
+      'JSON만 출력: {"summary": "..."}\n\n제목: ' + String(title || '').slice(0, 200) +
+      '\n설명: ' + String(desc).slice(0, 1200);
+    return geminiCall(prompt, 256).then(function (txt) {
+      var obj = parseGeminiJson(txt);
+      var s = obj && obj.summary ? cleanSummaryText(obj.summary) : '';
+      return s.slice(0, 300);
+    });
+  }
+
+  /* query words for the archive search: Gemini names them when a key is set */
+  function geminiKeywords(query) {
+    if (!geminiKey) return Promise.resolve([]);
+    var prompt = '사용자가 자기 아카이브에서 찾으려는 말이다. 검색에 쓸 핵심 키워드와 비슷한 말을 2~5개 뽑아라. ' +
+      'JSON만 출력: {"keywords": ["..."]}\n\n말: ' + query;
+    return geminiCall(prompt, 200).then(function (txt) {
+      var obj = parseGeminiJson(txt);
+      var list = obj && Array.isArray(obj.keywords) ? obj.keywords : [];
+      return list.map(function (k) { return String(k).trim(); }).filter(function (k) { return k && k.length <= 20; }).slice(0, 6);
+    }).catch(function () { return []; });
   }
 
   function finishVoice(text, ai) {
@@ -2303,6 +2706,8 @@
       title: it.title || '',
       titleLocked: !!it.titleLocked,
       note: it.note || '',
+      summary: it.summary || '',
+      summaryLocked: !!it.summaryLocked,
       tags: it.tags || [],
       photo: it.photo || '',
       thumb: it.thumb || '',
@@ -2341,7 +2746,7 @@
   function buildPayload(state) {
     return {
       app: 'yeji-archive',
-      schema: 5,
+      schema: 6,
       updatedAt: new Date().toISOString(),
       items: ((state && state.items) || []).map(cleanItem),
       deleted: pruneTombstones((state && state.deleted) || {}),
@@ -2915,9 +3320,34 @@
       if (recOn) stopRec(false);
       else startRec();
     });
-    $('vSave').addEventListener('click', saveVoice);
-    $('vText').addEventListener('input', function () { voiceTouched = true; });
+    $('vSave').addEventListener('click', function () {
+      if (voiceMode === 'search') {
+        var intent = splitIntent($('vText').value);
+        voiceQuery = intent.search ? intent.query : $('vText').value.trim();
+        runSearch(voiceQuery, true);
+        if (!voiceQuery) {
+          $('vErr').hidden = false;
+          $('vErr').textContent = '찾고 싶은 말을 먼저 말하거나 적어 주세요.';
+        }
+        return;
+      }
+      saveVoice();
+    });
+    $('vText').addEventListener('input', function () {
+      voiceTouched = true;
+      onVoiceText();
+    });
     $('voiceSheet').addEventListener('click', function (e) {
+      var modeBtn = e.target.closest('button[data-mode]');
+      if (modeBtn) {
+        voiceAuto = false;
+        applyVoiceMode(modeBtn.getAttribute('data-mode'));
+        if (voiceMode === 'search' && !voiceQuery) voiceQuery = splitIntent($('vText').value).query || $('vText').value.trim();
+        runSearchSoon(0);
+        return;
+      }
+      var hit = e.target.closest('button[data-hit-kind]');
+      if (hit) { openHit(hit); return; }
       var l = e.target.closest('[data-key-link]');
       if (!l) return;
       closeSheet('voiceSheet');
@@ -3014,8 +3444,10 @@
     });
     $('dtName').addEventListener('input', queueDetailSave);
     $('dtNote').addEventListener('input', queueDetailSave);
+    $('dtSummary').addEventListener('input', queueDetailSave);
     $('dtName').addEventListener('blur', function () { saveDetailText(true); });
     $('dtNote').addEventListener('blur', function () { saveDetailText(); });
+    $('dtSummary').addEventListener('blur', function () { saveDetailText(); });
     $('dtDone').addEventListener('click', function () {
       var it = detailId ? byId(detailId) : null;
       if (!it) return;
@@ -3287,6 +3719,9 @@
       render();
       return m;
     },
-    setGemini: function (k) { saveGemini(k); refreshSetRows(); return !!geminiKey; }
+    setGemini: function (k) { saveGemini(k); refreshSetRows(); return !!geminiKey; },
+    search: function (q) { return collectHits(searchTerms(q), String(q || '').toLowerCase()); },
+    intent: splitIntent,
+    summary: function (t) { return tidySummary(t); }
   };
 })();

@@ -14,7 +14,7 @@
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="./assets/favicon.png">
-<link rel="stylesheet" href="./assets/css/style.css?v=17">
+<link rel="stylesheet" href="./assets/css/style.css?v=18">
 <script>
   window.__errs = [];
   addEventListener('error', function (e) { window.__errs.push(String((e && e.message) || e)); });
@@ -214,6 +214,11 @@
     <label class="sr" for="dtNote">메모</label>
     <textarea class="dt-note" id="dtNote" rows="2" placeholder="메모 (선택)"></textarea>
 
+    <div class="dt-sum">
+      <p class="lab">요약 <span id="dtSumState"></span></p>
+      <textarea class="inp area dt-summary" id="dtSummary" rows="2" maxlength="400" placeholder="1~3줄 요약 · 비어 있으면 직접 적어 주세요"></textarea>
+    </div>
+
     <div class="tag-head">
       <p class="lab" id="dtTagLab">태그</p>
       <button type="button" class="tag-edit" id="dtTagEdit" aria-pressed="false">편집</button>
@@ -310,6 +315,11 @@
       </button>
     </div>
 
+    <div class="voice-mode" role="tablist" aria-label="음성으로 할 일">
+      <button type="button" class="vm is-on" data-mode="memo" role="tab" aria-selected="true" id="vmMemo">메모로 저장</button>
+      <button type="button" class="vm" data-mode="search" role="tab" aria-selected="false" id="vmSearch">아카이브 검색</button>
+    </div>
+
     <div class="voice-mic-wrap">
       <button class="voice-mic" id="vMic" type="button" aria-label="녹음 시작" aria-pressed="false">
         <svg class="mic-ico" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><rect x="9" y="3.2" width="6" height="10.4" rx="3"/><path d="M6 11.2a6 6 0 0 0 12 0M12 17.2V21"/></svg>
@@ -322,6 +332,7 @@
     <textarea class="inp area voice-text" id="vText" rows="6" placeholder="여기에 받아쓰고, 직접 고쳐도 돼요"></textarea>
     <p class="voice-hint" id="vHint">AI 정리용 Gemini 키는 <button type="button" class="linkish" id="vKeyLink">설정</button>에서 넣을 수 있어요. 키가 없으면 받아쓴 내용을 정리해 그대로 저장해요.</p>
     <p class="err" id="vErr" hidden></p>
+    <div class="v-results" id="vResults" hidden aria-live="polite"></div>
     <div class="form-actions">
       <button type="button" class="btn btn-line" data-close>취소</button>
       <button type="button" class="btn btn-primary grow" id="vSave">메모에 저장</button>
@@ -446,6 +457,10 @@
         <dd>아직 태그를 붙이지 않은 링크만 모이는 곳이에요. 카드를 눌러 태그를 고르면 그 자리에서 정리됩니다.</dd>
         <dt>메모</dt>
         <dd>직접 쓰거나, 홈 오른쪽 아래 마이크를 눌러 말하면 받아 적어 메모로 저장합니다. Gemini 키를 넣어 두면 제목과 문장을 AI가 다듬고, 없으면 받아쓴 내용을 정리해 그대로 저장해요.</dd>
+        <dt>찾기</dt>
+        <dd>같은 마이크에 <b>아카이브 검색</b>이 있어요. “안산 카페 찾아줘”처럼 말하면 끝의 말로 검색인지 알아듣고, 저장한 페이지와 메모에서 제목·태그·요약·본문을 뒤져 결과를 보여 줍니다. 결과를 누르면 그 카드나 메모가 바로 열려요.</dd>
+        <dt>요약</dt>
+        <dd>링크를 담을 때 페이지의 설명(og:description)을 1~3줄로 정리해 제목 아래에 붙입니다. Gemini 키가 있으면 그 설명을 AI가 다듬어요. 요약이 비었거나 고치고 싶으면 카드를 열어 <b>요약</b> 칸에서 직접 적으면 그대로 남습니다.</dd>
         <dt>내 프로필</dt>
         <dd>저장한 페이지와 메모 개수를 크게 보고, 폴더(태그)별 개수를 확인할 수 있어요. 폴더를 누르면 그 폴더의 항목만 보입니다.</dd>
         <dt>공유 링크</dt>
@@ -508,6 +523,6 @@
   <button id="toastAct" hidden></button>
 </div>
 
-<script src="./assets/js/app.js?v=17"></script>
+<script src="./assets/js/app.js?v=18"></script>
 </body>
 </html>
