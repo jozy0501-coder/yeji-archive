@@ -14,7 +14,7 @@
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="./assets/favicon.png">
-<link rel="stylesheet" href="./assets/css/style.css?v=18">
+<link rel="stylesheet" href="./assets/css/style.css?v=19">
 <script>
   window.__errs = [];
   addEventListener('error', function (e) { window.__errs.push(String((e && e.message) || e)); });
@@ -48,6 +48,11 @@
     <div class="head-actions" id="headSubActions" hidden>
       <button class="btn btn-line btn-sm" id="memoNewBtn" type="button">
         <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>새 메모
+      </button>
+    </div>
+    <div class="head-actions" id="headCalActions" hidden>
+      <button class="btn btn-line btn-sm" id="calNewBtn" type="button">
+        <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>일정 추가
       </button>
     </div>
   </div>
@@ -103,6 +108,46 @@
     </div>
   </section>
 
+  <section class="view" id="viewCalendar" hidden>
+    <div class="cal in">
+      <div class="cal-status" id="calStatus">
+        <span class="dot" aria-hidden="true"></span>
+        <span class="cal-status-t" id="calStatusText">구글 캘린더 연결 전</span>
+        <button type="button" class="cal-link" id="calRefresh">동기화</button>
+      </div>
+
+      <div class="cal-sheet">
+        <div class="cal-top">
+          <p class="cal-month" id="calMonth">2026년 12월</p>
+          <div class="cal-nav">
+            <button type="button" class="icon-btn cal-arrow" id="calPrev" aria-label="이전 달">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M14.5 5L8 12l6.5 7"/></svg>
+            </button>
+            <button type="button" class="cal-today" id="calToday">오늘</button>
+            <button type="button" class="icon-btn cal-arrow" id="calNext" aria-label="다음 달">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M9.5 5L16 12l-6.5 7"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="cal-week" aria-hidden="true"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
+        <div class="cal-grid" id="calGrid" role="group" aria-label="달력"></div>
+      </div>
+
+      <div class="ev-sec">
+        <div class="ev-sec-head">
+          <p class="sect-lab" id="calSecLab">다가오는 일정</p>
+          <button type="button" class="cal-link" id="calClear" hidden>다가오는 일정 보기</button>
+        </div>
+        <div id="calList"></div>
+        <div class="empty" id="calEmpty" hidden>
+          <svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true"><rect x="3.6" y="5.2" width="16.8" height="15.2" rx="3.2"/><path d="M8 3.2v3.6M16 3.2v3.6M3.8 10.4h16.4"/></svg>
+          <h2 id="calEmptyTitle">아직 일정이 없어요</h2>
+          <p id="calEmptyText">오른쪽 위 <b>일정 추가</b>로 직접 넣거나,<br>구글 캘린더 일정이 동기화되면 여기에 모입니다.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="view" id="viewProfile" hidden>
     <div class="prof in">
       <div class="prof-stats">
@@ -113,6 +158,10 @@
         <div class="prof-stat">
           <span class="prof-n" id="pMemos">0</span>
           <span class="prof-lab">메모</span>
+        </div>
+        <div class="prof-stat">
+          <span class="prof-n" id="pEvents">0</span>
+          <span class="prof-lab">다가오는 일정</span>
         </div>
       </div>
       <p class="prof-sub" id="pSub"></p>
@@ -153,6 +202,10 @@
   <button class="nav-btn" type="button" data-view="memo" id="navMemo" aria-label="메모">
     <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><rect x="3.6" y="4.4" width="5" height="5" rx="1.5"/><path d="M11.8 6.9h8.6"/><rect x="3.6" y="14.6" width="5" height="5" rx="1.5"/><path d="M11.8 17.1h8.6"/></svg>
     <span class="sr">메모</span>
+  </button>
+  <button class="nav-btn" type="button" data-view="calendar" id="navCalendar" aria-label="일정">
+    <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><rect x="3.5" y="5.1" width="17" height="15.4" rx="3.2"/><path d="M8 3.1v3.7M16 3.1v3.7M3.7 10.3h16.6"/></svg>
+    <span class="sr">일정</span>
   </button>
   <button class="nav-btn" type="button" data-view="profile" id="navProfile" aria-label="내 프로필">
     <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><circle cx="12" cy="8.4" r="3.7"/><path d="M4.8 20.2c0-3.7 3.2-6.2 7.2-6.2s7.2 2.5 7.2 6.2"/></svg>
@@ -382,7 +435,7 @@
       </button>
       <button type="button" class="set-row" data-set="about">
         <span class="set-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17"><circle cx="12" cy="12" r="8.4"/><path d="M12 11v5.5M12 7.9v.2"/></svg></span>
-        <span class="set-main"><span class="set-t">앱 정보</span><span class="set-s">v5 · 쓰는 법</span></span>
+        <span class="set-main"><span class="set-t">앱 정보</span><span class="set-s">v6 · 쓰는 법</span></span>
         <span class="set-chev" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7"/></svg></span>
       </button>
       <button type="button" class="set-row quiet" data-set="clearDone">
@@ -424,6 +477,78 @@
   </div>
 </section>
 
+<!-- Event editor -->
+<section class="sheet" id="eventSheet" role="dialog" aria-modal="true" aria-labelledby="evHead" aria-hidden="true">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <div class="head-text">
+        <h2 id="evHead">일정 추가</h2>
+        <p class="sub" id="evSub">앱에 저장하고, 원하면 구글 캘린더로도 보냅니다</p>
+      </div>
+      <button class="icon-btn" data-close aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="field">
+      <label class="lab" for="evName">제목</label>
+      <input class="inp" id="evName" type="text" maxlength="120" placeholder="예: 안산 사무실 상담" autocomplete="off">
+    </div>
+    <div class="ev-two">
+      <div class="field">
+        <label class="lab" for="evDate">날짜</label>
+        <input class="inp" id="evDate" type="date">
+      </div>
+      <div class="field">
+        <label class="lab" for="evTime">시간 <span class="lab-opt">선택</span></label>
+        <input class="inp" id="evTime" type="time">
+      </div>
+    </div>
+    <div class="field">
+      <label class="lab" for="evNote">메모 <span class="lab-opt">선택</span></label>
+      <textarea class="inp area ev-note" id="evNote" rows="3" maxlength="600" placeholder="장소나 챙길 것"></textarea>
+    </div>
+    <p class="err" id="evErr" hidden></p>
+    <div class="form-actions" id="evActions">
+      <button type="button" class="btn btn-line" data-close>취소</button>
+      <button type="button" class="btn btn-primary grow" id="evSave">저장</button>
+    </div>
+    <button type="button" class="btn btn-plain warn dt-del" id="evDel" hidden>일정 삭제</button>
+
+    <div class="ev-done" id="evDone" hidden>
+      <p class="ev-done-t">저장했어요</p>
+      <p class="ev-done-s">구글 캘린더에도 같은 일정을 넣을까요? 버튼을 누르면 구글 캘린더가 내용을 채운 채로 열립니다.</p>
+      <div class="form-actions">
+        <button type="button" class="btn btn-line" data-close>닫기</button>
+        <a class="btn btn-primary grow" id="evGcal" href="#" target="_blank" rel="noopener noreferrer">구글 캘린더에도 추가</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Google event detail -->
+<section class="sheet" id="evDetailSheet" role="dialog" aria-modal="true" aria-labelledby="evDHead" aria-hidden="true">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <div class="head-text">
+        <h2 class="sr" id="evDHead">일정</h2>
+        <p class="sub" id="evDSub"></p>
+      </div>
+      <button class="icon-btn" data-close aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <p class="evd-when" id="evDWhen"></p>
+    <h2 class="evd-title" id="evDTitle"></h2>
+    <p class="evd-row" id="evDWhere" hidden></p>
+    <p class="evd-desc" id="evDDesc" hidden></p>
+    <div class="dt-acts">
+      <a class="btn btn-line grow" id="evDLink" href="#" target="_blank" rel="noopener noreferrer">구글 캘린더에서 열기</a>
+    </div>
+  </div>
+</section>
+
 <!-- Confirm -->
 <section class="sheet thin" id="confirmSheet" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-hidden="true">
   <div class="sheet-in">
@@ -457,10 +582,12 @@
         <dd>아직 태그를 붙이지 않은 링크만 모이는 곳이에요. 카드를 눌러 태그를 고르면 그 자리에서 정리됩니다.</dd>
         <dt>메모</dt>
         <dd>직접 쓰거나, 홈 오른쪽 아래 마이크를 눌러 말하면 받아 적어 메모로 저장합니다. Gemini 키를 넣어 두면 제목과 문장을 AI가 다듬고, 없으면 받아쓴 내용을 정리해 그대로 저장해요.</dd>
+        <dt>일정</dt>
+        <dd>제가 연결된 구글 캘린더의 일정을 그대로 모아 두는 탭이에요. 달력에서 날짜를 누르면 그날 일정만 보이고, 점은 일정이 있는 날입니다. <b>일정 추가</b>로 앱에 먼저 저장한 뒤 <b>구글 캘린더에도 추가</b>를 누르면 구글 캘린더가 내용을 채운 채로 열려요.</dd>
         <dt>찾기</dt>
         <dd>같은 마이크에 <b>아카이브 검색</b>이 있어요. “안산 카페 찾아줘”처럼 말하면 끝의 말로 검색인지 알아듣고, 저장한 페이지와 메모에서 제목·태그·요약·본문을 뒤져 결과를 보여 줍니다. 결과를 누르면 그 카드나 메모가 바로 열려요.</dd>
         <dt>요약</dt>
-        <dd>링크를 담을 때 페이지의 설명(og:description)을 1~3줄로 정리해 제목 아래에 붙입니다. Gemini 키가 있으면 그 설명을 AI가 다듬어요. 요약이 비었거나 고치고 싶으면 카드를 열어 <b>요약</b> 칸에서 직접 적으면 그대로 남습니다.</dd>
+        <dd>링크를 담을 때 페이지의 설명(og:description)을 1~3줄로 정리해 제목 아래에 붙입니다. 인스타 릴스는 캡션에서 작성자와 요약을 바로 꺼내고, Gemini 키가 있으면 그 설명을 AI가 다듬어요. 요약이 비었거나 고치고 싶으면 카드를 열어 <b>요약</b> 칸에서 직접 적으면 그대로 남습니다.</dd>
         <dt>내 프로필</dt>
         <dd>저장한 페이지와 메모 개수를 크게 보고, 폴더(태그)별 개수를 확인할 수 있어요. 폴더를 누르면 그 폴더의 항목만 보입니다.</dd>
         <dt>공유 링크</dt>
@@ -523,6 +650,6 @@
   <button id="toastAct" hidden></button>
 </div>
 
-<script src="./assets/js/app.js?v=18"></script>
+<script src="./assets/js/app.js?v=19"></script>
 </body>
 </html>

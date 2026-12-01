@@ -14,6 +14,10 @@
   var MEMO_LS = 'yejiArchive:v5:memos';
   var TAG_LS = 'yejiArchive:v4:tags';
   var GEM_LS = 'yejiArchive:v5:gemini';
+  var SUM_TRIED_LS = 'yejiArchive:v6:summaryTried';
+  var CAL_LS = 'yejiArchive:v6:calendar';
+  var LEV_LS = 'yejiArchive:v6:localEvents';
+  var EV_DEL_LS = 'yejiArchive:v6:deletedEvents';
 
   var SAVE_TARGETS = [
     { key: 'naver-map', label: '네이버 지도', mark: 'N' },
@@ -86,7 +90,8 @@
     open: '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14.5V20H4V6h5.5"/></svg>',
     folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.6h5.8l1.6 2.1h9.6v8.7a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6z"/></svg>',
     inbox: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13.5V19h16v-5.5M4 13.5l2-8h12l2 8M4 13.5h5l1 2h4l1-2h5"/></svg>',
-    memo: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.6" y="4.4" width="5" height="5" rx="1.5"/><path d="M11.8 6.9h8.6M3.6 14.6h5M11.8 15h8.6M3.6 19.1h5M11.8 19.1h8.6"/></svg>'
+    memo: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.6" y="4.4" width="5" height="5" rx="1.5"/><path d="M11.8 6.9h8.6M3.6 14.6h5M11.8 15h8.6M3.6 19.1h5M11.8 19.1h8.6"/></svg>',
+    cal: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.1" width="17" height="15.4" rx="3.2"/><path d="M8 3.1v3.7M16 3.1v3.7M3.7 10.3h16.6"/></svg>'
   };
 
   /* the sheet starts with these ten; the list itself is the user's to add
@@ -141,6 +146,16 @@
   var toastTimer = null;
   var installEvent = null;
   var shareFlow = false;
+
+  /* schedule tab: google events arrive from the private sync file, local
+     events are written here, and both are shown on one month grid */
+  var calendarEvents = [];
+  var calSyncedAt = null;
+  var localEvents = [];
+  var eventDeleted = {};
+  var calMonth = null; /* first day of the month on screen */
+  var calSel = null; /* 'YYYY-MM-DD' picked on the grid, or null */
+  var editingEvent = null;
 
   /* ------------------------------------------------------------------ *
    * github sync — the private repo holds the same list for Safari and the
@@ -263,7 +278,6 @@
     var u = safeUrl(url);
     if (!u) return '';
     var d = detect(url);
-    if (d.label === 'Instagram' && /\/(reel|reels)\//.test(u.pathname)) return 'Instagram 릴스';
     var query = u.searchParams.get('query') || u.searchParams.get('q') || '';
     if (/naver\.com$|naver\.me$/.test(u.hostname) && /map/.test(u.hostname) && query) {
       return decodeURIComponent(query.replace(/\+/g, ' '));
@@ -618,10 +632,12 @@
     var title = String(raw.title || '').trim();
     if (!url && !title) return null;
     var state = raw.metaState === 'loading' || raw.metaState === 'fail' || raw.metaState === 'done' ? raw.metaState : 'done';
-    /* a title written by hand (or carried over from before v4) stays put */
+    /* a title written by hand (or carried over from before v4) stays put;
+       a platform placeholder like “Instagram 릴스” does not count as one */
     var auto = autoTitle(url);
+    var placeholder = /^(Instagram(\s*(릴스|게시물))?|YouTube 영상|Threads 글|TikTok 영상)$/i.test(title);
     var locked = raw.titleLocked === true ||
-      (raw.titleLocked === undefined && !!title && !!url && title !== auto);
+      (raw.titleLocked === undefined && !!title && !!url && title !== auto && !placeholder);
     return {
       id: String(raw.id || uid()),
       url: url,
@@ -705,6 +721,526 @@
   function persistMemoRemove(id) {
     if (!idbOk) { lsSetMemos(); return; }
     idbDel(id, MEMO_STORE).then(function (ok) { if (!ok) { idbOk = false; lsSetMemos(); } });
+  }
+
+  /* ------------------------------------------------------------------ *
+   * schedule — google calendar events ride in with the private sync file,
+   * events added here stay on the device and travel in the same file, and
+   * a local one can be handed to the google calendar app in one tap.
+   * ------------------------------------------------------------------ */
+
+  function evUid() {
+    return 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  function keyOfDate(d) {
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+  function parseDayKey(k) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(k || ''));
+    if (!m) return null;
+    var d = new Date(+m[1], +m[2] - 1, +m[3]);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  function todayKey() { return keyOfDate(new Date()); }
+  function monthOf(k) {
+    var d = parseDayKey(k) || new Date();
+    return new Date(d.getFullYear(), d.getMonth(), 1);
+  }
+  function nextDayKey(k) {
+    var d = parseDayKey(k);
+    if (!d) return k;
+    return keyOfDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1));
+  }
+
+  var DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+
+  function fmtDayHead(k) {
+    var d = parseDayKey(k);
+    if (!d) return '';
+    var tk = todayKey();
+    if (k === tk) return '오늘 · ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + DAY_NAMES[d.getDay()];
+    if (k === nextDayKey(tk)) return '내일 · ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + DAY_NAMES[d.getDay()];
+    var head = (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + DAY_NAMES[d.getDay()];
+    if (d.getFullYear() !== new Date().getFullYear()) head = d.getFullYear() + '년 ' + head;
+    return head;
+  }
+
+  function fmtWhenStamp(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var tk = keyOfDate(d);
+    if (tk === todayKey()) return pad(d.getHours()) + ':' + pad(d.getMinutes());
+    return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  /* a google event comes as {start:{dateTime}} or {start:{date}}, and the
+     sync file keeps either shape, so both are read the same way */
+  function isoOf(v) {
+    if (!v) return '';
+    if (typeof v === 'string') return v;
+    if (typeof v === 'object') return String(v.dateTime || v.date || '');
+    return '';
+  }
+
+  function normGoogleEvent(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var start = isoOf(raw.start);
+    if (!start) return null;
+    var end = isoOf(raw.end);
+    var allDay = raw.allDay === true || !/T\d{2}:/.test(start);
+    var title = String(raw.title || raw.summary || '').replace(/\s+/g, ' ').trim();
+    return {
+      id: String(raw.id || ('g' + start + ':' + title)),
+      title: (title || '제목 없는 일정').slice(0, 120),
+      start: start.slice(0, 40),
+      end: end.slice(0, 40),
+      allDay: allDay,
+      calendarName: String(raw.calendarName || raw.calendar || '').slice(0, 40),
+      location: String(raw.location || '').slice(0, 200),
+      description: String(raw.description || '').slice(0, 600),
+      htmlLink: String(raw.htmlLink || ''),
+      source: 'google',
+      updatedAt: String(raw.updatedAt || raw.updated || raw.etag || start)
+    };
+  }
+
+  function normLocalEvent(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var date = String(raw.date || '').slice(0, 10);
+    if (!parseDayKey(date)) return null;
+    var time = String(raw.time || '').slice(0, 5);
+    if (!/^\d{2}:\d{2}$/.test(time)) time = '';
+    var title = String(raw.title || '').replace(/\s+/g, ' ').trim();
+    if (!title) return null;
+    return {
+      id: String(raw.id || evUid()),
+      title: title.slice(0, 120),
+      date: date,
+      time: time,
+      note: String(raw.note || '').slice(0, 600),
+      updatedAt: String(raw.updatedAt || new Date().toISOString())
+    };
+  }
+
+  function stampOfEvent(e) { return (e && e.updatedAt) || ''; }
+
+  function lsLocalEvents() {
+    try {
+      var raw = localStorage.getItem(LEV_LS);
+      var list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
+    } catch (e) { return []; }
+  }
+
+  function saveLocalEvents() {
+    try { localStorage.setItem(LEV_LS, JSON.stringify(localEvents)); } catch (e) {}
+  }
+
+  function loadCalendar() {
+    try {
+      var raw = localStorage.getItem(CAL_LS);
+      var data = raw ? JSON.parse(raw) : null;
+      if (data && !Array.isArray(data)) {
+        calendarEvents = (Array.isArray(data.events) ? data.events : []).map(normGoogleEvent).filter(Boolean);
+        calSyncedAt = data.syncedAt ? String(data.syncedAt) : null;
+      }
+    } catch (e) {}
+    localEvents = lsLocalEvents().map(normLocalEvent).filter(Boolean);
+    eventDeleted = readEventDeleted();
+  }
+
+  function saveCalendar() {
+    try {
+      localStorage.setItem(CAL_LS, JSON.stringify({ events: calendarEvents, syncedAt: calSyncedAt }));
+    } catch (e) {}
+  }
+
+  function readEventDeleted() {
+    try {
+      var raw = localStorage.getItem(EV_DEL_LS);
+      var obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+    } catch (e) { return {}; }
+  }
+
+  function writeEventDeleted() {
+    try { localStorage.setItem(EV_DEL_LS, JSON.stringify(eventDeleted)); } catch (e) {}
+  }
+
+  function markEventDeleted(id, ts) {
+    var t = ts || new Date().toISOString();
+    if (!eventDeleted[id] || eventDeleted[id] < t) eventDeleted[id] = t;
+    writeEventDeleted();
+  }
+
+  function unmarkEventDeleted(id) {
+    if (!eventDeleted[id]) return;
+    delete eventDeleted[id];
+    writeEventDeleted();
+  }
+
+  /* every day an event touches: a multi-day google event dots each day,
+     and an all-day end date is exclusive */
+  function eventDays(ev) {
+    var sd = parseDayKey(ev.start);
+    if (!sd) return [];
+    var out = [keyOfDate(sd)];
+    var ed = parseDayKey(ev.end);
+    if (!ed) return out;
+    var last = ed;
+    if (ev.allDay) last = new Date(ed.getFullYear(), ed.getMonth(), ed.getDate() - 1);
+    var cur = sd;
+    var guard = 0;
+    while (cur < last && guard < 90) {
+      cur = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1);
+      out.push(keyOfDate(cur));
+      guard++;
+    }
+    return out;
+  }
+
+  function eventStartMs(ev) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(ev.start);
+    if (!m) return 0;
+    return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime();
+  }
+
+  /* google events and the ones added here, in one list for the grid and
+     the day list below it */
+  function allEvents() {
+    var out = [];
+    calendarEvents.forEach(function (g) {
+      out.push({
+        id: g.id, title: g.title, start: g.start, end: g.end, allDay: g.allDay,
+        calendarName: g.calendarName, location: g.location, description: g.description,
+        htmlLink: g.htmlLink, source: 'google'
+      });
+    });
+    localEvents.forEach(function (l) {
+      out.push({
+        id: l.id, title: l.title, start: l.date + (l.time ? 'T' + l.time : ''), end: '',
+        allDay: !l.time, calendarName: '', location: '', description: l.note || '',
+        htmlLink: '', source: 'local', date: l.date, time: l.time, note: l.note || ''
+      });
+    });
+    out.sort(function (a, b) {
+      var d = eventStartMs(a) - eventStartMs(b);
+      if (d) return d;
+      if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+      return String(a.title).localeCompare(String(b.title), 'ko');
+    });
+    return out;
+  }
+
+  function eventById(id) {
+    for (var i = 0; i < localEvents.length; i++) if (localEvents[i].id === id) return localEvents[i];
+    return null;
+  }
+
+  function dotsByDay() {
+    var map = {};
+    allEvents().forEach(function (ev) {
+      eventDays(ev).forEach(function (k) { map[k] = (map[k] || 0) + 1; });
+    });
+    return map;
+  }
+
+  function upcomingEvents() {
+    var tk = todayKey();
+    return allEvents().filter(function (ev) {
+      var days = eventDays(ev);
+      return days.length ? days[days.length - 1] >= tk : false;
+    });
+  }
+
+  function upcomingCount() { return upcomingEvents().length; }
+
+  function eventBadge(ev) {
+    if (ev.source === 'local') return '직접 추가';
+    var n = String(ev.calendarName || '').trim();
+    if (!n || n.indexOf('@') > -1 || /^primary$/i.test(n)) return '구글 캘린더';
+    return n;
+  }
+
+  function eventTime(ev) {
+    if (ev.allDay) return '종일';
+    var m = /T(\d{2}):(\d{2})/.exec(ev.start);
+    if (!m) return '종일';
+    var s = m[1] + ':' + m[2];
+    var e = /T(\d{2}):(\d{2})/.exec(ev.end || '');
+    if (!e) return s;
+    var end = e[1] + ':' + e[2];
+    if (end === s) return s;
+    return s + '–' + end;
+  }
+
+  /* the google calendar template link fills in the whole event, so a tap
+     puts it on the calendar the user already keeps */
+  function gcalTemplate(ev) {
+    var day = String(ev.date || '').replace(/-/g, '');
+    if (!day) return '';
+    var dates;
+    if (ev.time) {
+      var h = parseInt(ev.time.slice(0, 2), 10);
+      var mm = ev.time.slice(3, 5);
+      var endH = h + 1;
+      var endDay = day;
+      if (endH > 23) { endH = 23; mm = '59'; }
+      dates = day + 'T' + pad(h) + ev.time.slice(3, 5) + '00/' + endDay + 'T' + pad(endH) + mm + '00';
+    } else {
+      dates = day + '/' + String(nextDayKey(ev.date)).replace(/-/g, '');
+    }
+    var url = 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent(ev.title || '일정') + '&dates=' + dates;
+    if (ev.note) url += '&details=' + encodeURIComponent(ev.note);
+    return url;
+  }
+
+  /* --- the tab itself ------------------------------------------------- */
+
+  function paintCalStatus() {
+    var box = $('calStatus');
+    var txt = $('calStatusText');
+    var btn = $('calRefresh');
+    if (!box || !txt) return;
+    box.classList.remove('on', 'busy', 'err');
+    var label;
+    if (ghSyncing || ghState === 'syncing') {
+      box.classList.add('busy');
+      label = '구글 캘린더 동기화 중…';
+    } else if (ghState === 'error' && ghToken) {
+      box.classList.add('err');
+      label = '동기화 오류 · ' + (ghError || '잠시 뒤 다시');
+    } else if (calendarEvents.length) {
+      box.classList.add('on');
+      label = '구글 캘린더 연동됨 · 마지막 동기화 ' + (fmtWhenStamp(calSyncedAt) || '알 수 없음');
+    } else if (ghToken) {
+      label = '구글 캘린더에서 받은 일정이 아직 없어요';
+    } else {
+      label = '구글 캘린더 연결 전 · 앱에 적은 일정만 보여요';
+    }
+    txt.textContent = label;
+    if (btn) {
+      btn.textContent = ghToken ? '동기화' : '동기화 연결';
+      btn.disabled = false;
+    }
+  }
+
+  function paintCalendar() {
+    paintCalStatus();
+    if (!calMonth) calMonth = monthOf(todayKey());
+    var y = calMonth.getFullYear();
+    var m = calMonth.getMonth();
+    $('calMonth').textContent = y + '년 ' + (m + 1) + '월';
+
+    var first = new Date(y, m, 1);
+    var startCol = first.getDay();
+    var lastDay = new Date(y, m + 1, 0).getDate();
+    var rows = Math.ceil((startCol + lastDay) / 7);
+    var dots = dotsByDay();
+    var tk = todayKey();
+    var html = '';
+
+    for (var i = 0; i < rows * 7; i++) {
+      var d = new Date(y, m, 1 - startCol + i);
+      var k = keyOfDate(d);
+      var out = d.getMonth() !== m;
+      var n = dots[k] || 0;
+      var cls = 'cal-day' + (out ? ' out' : '') + (k === tk ? ' today' : '') + (calSel === k ? ' sel' : '');
+      var dotHtml = '';
+      if (n) {
+        var max = Math.min(n, 3);
+        for (var j = 0; j < max; j++) dotHtml += '<i></i>';
+      }
+      html += '<button type="button" class="' + cls + '" data-day="' + k + '" aria-pressed="' + (calSel === k ? 'true' : 'false') + '">' +
+        '<span class="n">' + d.getDate() + '</span>' +
+        '<span class="dots" aria-hidden="true">' + dotHtml + '</span>' +
+        (n ? '<span class="sr">일정 ' + n + '개</span>' : '') + '</button>';
+    }
+    $('calGrid').innerHTML = html;
+
+    paintCalList();
+  }
+
+  function evRowHtml(ev) {
+    var badge = eventBadge(ev);
+    var meta = '<span class="ev-badge' + (ev.source === 'local' ? ' local' : '') + '">' + esc(badge) + '</span>';
+    if (ev.location) meta += '<span class="ev-loc">' + esc(ev.location) + '</span>';
+    else if (ev.source === 'local' && ev.note) meta += '<span class="ev-loc">' + esc(ev.note) + '</span>';
+    return '<article class="ev" data-ev="' + esc(ev.id) + '" data-src="' + (ev.source === 'local' ? 'local' : 'google') + '" tabindex="0" role="button" aria-label="' + esc(ev.title) + ' 열기">' +
+      '<div class="ev-time"><span>' + esc(eventTime(ev)) + '</span></div>' +
+      '<div class="ev-main">' +
+      '<h3 class="ev-title">' + esc(ev.title) + '</h3>' +
+      '<div class="ev-meta">' + meta + '</div>' +
+      '</div>' +
+      '<span class="ev-chev" aria-hidden="true">' + ICONS.chev + '</span>' +
+      '</article>';
+  }
+
+  function shorten(s, n) {
+    var t = String(s || '').replace(/\s+/g, ' ').trim();
+    return t.length > n ? t.slice(0, n).replace(/[\s,.;:]+$/, '') + '…' : t;
+  }
+
+  function paintCalList() {
+    var sel = calSel;
+    var tk = todayKey();
+    var list = allEvents();
+    var html = '';
+    var count = 0;
+
+    if (sel) {
+      $('calSecLab').textContent = fmtDayHead(sel);
+      $('calClear').hidden = false;
+      list = list.filter(function (ev) { return eventDays(ev).indexOf(sel) >= 0; });
+      html = list.map(evRowHtml).join('');
+      count = list.length;
+      $('calEmptyTitle').textContent = '이 날은 일정이 없어요';
+      $('calEmptyText').innerHTML = '오른쪽 위 <b>일정 추가</b>로 이 날 일정을 넣을 수 있어요.';
+    } else {
+      $('calSecLab').textContent = '다가오는 일정';
+      $('calClear').hidden = true;
+      list = list.filter(function (ev) {
+        var days = eventDays(ev);
+        return days.length ? days[days.length - 1] >= tk : false;
+      });
+      var lastHead = '';
+      list.forEach(function (ev) {
+        var days = eventDays(ev);
+        var head = days[0] < tk ? tk : days[0];
+        if (head !== lastHead) {
+          html += '<p class="ev-day">' + esc(fmtDayHead(head)) + '</p>';
+          lastHead = head;
+        }
+        html += evRowHtml(ev);
+      });
+      count = list.length;
+      $('calEmptyTitle').textContent = '아직 일정이 없어요';
+      $('calEmptyText').innerHTML = '오른쪽 위 <b>일정 추가</b>로 직접 넣거나,<br>구글 캘린더 일정이 동기화되면 여기에 모입니다.';
+    }
+
+    $('calList').innerHTML = html;
+    $('calEmpty').hidden = count > 0;
+  }
+
+  /* --- add / edit / delete -------------------------------------------- */
+
+  function openEventEditor(id) {
+    var ev = id ? eventById(id) : null;
+    editingEvent = ev ? ev.id : null;
+    $('evHead').textContent = ev ? '일정 고치기' : '일정 추가';
+    $('evSub').textContent = ev ? '고치면 앱과 동기화되는 기록에 바로 반영돼요' : '앱에 저장하고, 원하면 구글 캘린더로도 보냅니다';
+    $('evName').value = ev ? ev.title : '';
+    $('evDate').value = ev ? ev.date : (calSel || todayKey());
+    $('evTime').value = ev ? (ev.time || '') : '';
+    $('evNote').value = ev ? (ev.note || '') : '';
+    $('evErr').hidden = true;
+    $('evDel').hidden = !ev;
+    $('evDone').hidden = true;
+    $('evSave').textContent = '저장';
+    $('evActions').hidden = false;
+    $('evGcal').setAttribute('href', '#');
+    openSheet('eventSheet');
+    if (!ev) setTimeout(function () { try { $('evName').focus(); } catch (e) {} }, 300);
+  }
+
+  function saveEvent() {
+    var title = $('evName').value.trim();
+    var date = $('evDate').value;
+    var time = $('evTime').value || '';
+    var note = $('evNote').value.trim();
+    if (!title) {
+      $('evErr').hidden = false;
+      $('evErr').textContent = '일정 제목을 적어 주세요.';
+      $('evName').focus();
+      return;
+    }
+    if (!parseDayKey(date)) {
+      $('evErr').hidden = false;
+      $('evErr').textContent = '날짜를 골라 주세요.';
+      $('evDate').focus();
+      return;
+    }
+    var now = new Date().toISOString();
+    var ev;
+    if (editingEvent) {
+      ev = eventById(editingEvent);
+      if (!ev) { closeSheet('eventSheet'); return; }
+      ev.title = title.slice(0, 120);
+      ev.date = date;
+      ev.time = /^\d{2}:\d{2}$/.test(time) ? time : '';
+      ev.note = note.slice(0, 600);
+      ev.updatedAt = now;
+    } else {
+      ev = normLocalEvent({ id: evUid(), title: title, date: date, time: time, note: note, updatedAt: now });
+      if (!ev) return;
+      localEvents.push(ev);
+      unmarkEventDeleted(ev.id);
+    }
+    saveLocalEvents();
+    $('evErr').hidden = true;
+    $('evGcal').setAttribute('href', gcalTemplate(ev));
+    $('evDone').hidden = false;
+    $('evActions').hidden = true;
+    $('evDel').hidden = true;
+    calSel = null;
+    calMonth = monthOf(ev.date);
+    render();
+    ghTouch();
+    toast(editingEvent ? '일정을 고쳤어요' : '일정을 저장했어요');
+  }
+
+  function removeLocalEvent(id) {
+    var idx = -1;
+    for (var i = 0; i < localEvents.length; i++) if (localEvents[i].id === id) { idx = i; break; }
+    if (idx < 0) return;
+    var removed = localEvents[idx];
+    localEvents.splice(idx, 1);
+    saveLocalEvents();
+    markEventDeleted(id, new Date().toISOString());
+    render();
+    toast('일정을 지웠어요', '실행 취소', function () {
+      unmarkEventDeleted(id);
+      removed.updatedAt = new Date().toISOString();
+      localEvents.splice(Math.min(idx, localEvents.length), 0, removed);
+      saveLocalEvents();
+      render();
+      ghTouch();
+    });
+    ghTouch();
+  }
+
+  function openEventDetail(id) {
+    var ev = null;
+    var list = allEvents();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) { ev = list[i]; break; }
+    if (!ev) return;
+    if (ev.source === 'local') { openEventEditor(id); return; }
+    $('evDSub').textContent = eventBadge(ev);
+    $('evDWhen').textContent = fmtDayHead(keyOfDate(parseDayKey(ev.start) || new Date())) + ' · ' + eventTime(ev);
+    $('evDTitle').textContent = ev.title;
+    if (ev.location) {
+      $('evDWhere').hidden = false;
+      $('evDWhere').textContent = ev.location;
+    } else {
+      $('evDWhere').hidden = true;
+    }
+    if (ev.description) {
+      $('evDDesc').hidden = false;
+      $('evDDesc').textContent = ev.description;
+    } else {
+      $('evDDesc').hidden = true;
+    }
+    var link = $('evDLink');
+    if (safeUrl(ev.htmlLink)) {
+      link.hidden = false;
+      link.setAttribute('href', ev.htmlLink);
+    } else {
+      link.hidden = true;
+      link.setAttribute('href', '#');
+    }
+    openSheet('evDetailSheet');
   }
 
   /* ------------------------------------------------------------------ *
@@ -863,7 +1399,7 @@
 
   function paintTabBar() {
     var active = view === 'folder' ? 'profile' : view;
-    ['home', 'inbox', 'memo', 'profile'].forEach(function (v) {
+    ['home', 'inbox', 'memo', 'calendar', 'profile'].forEach(function (v) {
       var b = $('nav' + v.charAt(0).toUpperCase() + v.slice(1));
       if (!b) return;
       var on = active === v;
@@ -887,7 +1423,7 @@
   }
 
   function paintHead() {
-    var titles = { home: 'Archive', inbox: '동영상', memo: '메모', profile: '내 프로필', folder: folderTitle() };
+    var titles = { home: 'Archive', inbox: '동영상', memo: '메모', calendar: '일정', profile: '내 프로필', folder: folderTitle() };
     $('headTitle').textContent = titles[view] || 'Archive';
 
     var home = view === 'home';
@@ -895,6 +1431,7 @@
     $('syncPill').hidden = !home;
     $('backBtn').hidden = view !== 'folder';
     $('headSubActions').hidden = view !== 'memo';
+    $('headCalActions').hidden = view !== 'calendar';
     $('searchRow').hidden = !(home && searchOpen);
     $('searchBtn').setAttribute('aria-pressed', searchOpen ? 'true' : 'false');
     $('floaters').hidden = !home;
@@ -970,11 +1507,14 @@
 
   function paintProfile() {
     var c = counts();
+    var cal = upcomingEvents();
     $('pItems').textContent = c.all;
     $('pMemos').textContent = c.memos;
-    $('pSub').textContent = c.untagged
-      ? ('미분류 ' + c.untagged + '개가 분류를 기다리고 있어요')
-      : (c.all ? '모두 분류했어요' : '담은 링크가 아직 없어요');
+    $('pEvents').textContent = cal.length;
+    var nextEv = cal.length ? fmtDayHead(eventDays(cal[0])[0] < todayKey() ? todayKey() : eventDays(cal[0])[0]) : '';
+    $('pSub').textContent = cal.length
+      ? ('다가오는 일정 ' + cal.length + '건 · 다음은 ' + nextEv)
+      : (c.untagged ? ('미분류 ' + c.untagged + '개가 분류를 기다리고 있어요') : (c.all ? '모두 분류했어요' : '담은 링크가 아직 없어요'));
 
     var byTag = {};
     items.forEach(function (it) {
@@ -993,6 +1533,12 @@
       '<span class="folder-dot" aria-hidden="true">' + ICONS.memo + '</span>' +
       '<span class="folder-name">메모</span>' +
       '<span class="folder-n">' + c.memos + '</span>' +
+      '<span class="set-chev" aria-hidden="true">' + ICONS.chev + '</span></button>';
+
+    html += '<button type="button" class="folder-row' + (cal.length ? '' : ' muted') + '" role="listitem" data-fol="calendar">' +
+      '<span class="folder-dot" aria-hidden="true">' + ICONS.cal + '</span>' +
+      '<span class="folder-name">일정</span>' +
+      '<span class="folder-n">' + cal.length + '</span>' +
       '<span class="set-chev" aria-hidden="true">' + ICONS.chev + '</span></button>';
 
     html += rows.map(function (r) {
@@ -1057,11 +1603,13 @@
     if (view === 'home') paintHome();
     else if (view === 'inbox') paintInbox();
     else if (view === 'memo') paintMemos();
+    else if (view === 'calendar') paintCalendar();
     else if (view === 'profile') paintProfile();
     else if (view === 'folder') paintFolder();
     $('viewHome').hidden = view !== 'home';
     $('viewInbox').hidden = view !== 'inbox';
     $('viewMemo').hidden = view !== 'memo';
+    $('viewCalendar').hidden = view !== 'calendar';
     $('viewProfile').hidden = view !== 'profile';
     $('viewFolder').hidden = view !== 'folder';
     refreshSetRows();
@@ -1427,6 +1975,117 @@
       .catch(function () { return {}; });
   }
 
+  /* --- instagram: the caption holds the author and the summary ------- */
+
+  /* the post URL without tracking params, so the same reel answers the
+     same way whoever shared it */
+  function cleanIgUrl(url) {
+    var code = igCode(url);
+    if (!code) return '';
+    var u = safeUrl(url);
+    var kind = u && /\/reel/.test(u.pathname) ? 'reel' : ((u && /\/tv\//.test(u.pathname)) ? 'tv' : 'p');
+    return 'https://www.instagram.com/' + kind + '/' + code + '/';
+  }
+
+  /* “87 likes, 34 comments - nado__salim on November 30, 2026: ”캐션…”
+     becomes the caption itself, separator rules and quotes gone */
+  function stripIgCaption(raw) {
+    var s = String(raw || '').replace(/\r/g, '');
+    s = s.replace(/^\s*[\d,.]+\s*likes?[^:]{0,140}:\s*/i, '');
+    s = s.replace(/^\s*[\d,.]+\s*likes?[^:]{0,140}?on Instagram:\s*/i, '');
+    s = s.trim().replace(/^["“”'‘’]+/, '').replace(/["“”'‘’]+\.?\s*$/, '');
+    s = s.replace(/^[─━=*_\-—]{3,}\s*$/gm, '');
+    s = s.replace(/\n{2,}/g, '\n').trim();
+    return s.slice(0, 1200);
+  }
+
+  /* the first real line of the caption, used beside the author's name */
+  function igHook(caption) {
+    var lines = String(caption || '').split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].replace(/^[^0-9A-Za-z가-힣]+/, '').replace(/\s+/g, ' ').trim();
+      if (line.length < 4) continue;
+      if (/^[─━=*_\-—]{3,}$/.test(line)) continue;
+      return line.length > 38 ? line.slice(0, 37).replace(/[\s,.;:·-]+$/, '') + '…' : line;
+    }
+    return '';
+  }
+
+  function igTitle(author, caption) {
+    var hook = igHook(caption);
+    if (!hook) return '';
+    var t = author ? author + ' — ' + hook : hook;
+    return cleanTitle(t).slice(0, 90);
+  }
+
+  function microlinkIg(clean) {
+    return reqText('https://api.microlink.io/?url=' + encodeURIComponent(clean) + '&meta=true', 9000)
+      .then(function (txt) {
+        var j = null;
+        try { j = JSON.parse(txt); } catch (e) {}
+        var out = {};
+        if (!j || j.status !== 'success' || !j.data) return out;
+        var d = j.data;
+        var author = String(d.author || '').trim();
+        if (!author) {
+          var mt = /^(.*?)\s*\(@[\w.]+\s*\)/.exec(String(d.title || ''));
+          if (mt) author = mt[1].trim();
+        }
+        var cap = stripIgCaption(d.description || '');
+        if (author) out.site = 'Instagram · ' + author.slice(0, 20);
+        var t = igTitle(author, cap);
+        if (t) out.title = t;
+        if (cap) out.desc = cap;
+        out.author = author;
+        return out;
+      })
+      .catch(function () { return {}; });
+  }
+
+  /* microlink has a small daily free quota, so the reader service is the
+     second voice: its Title line carries “작성자 on Instagram: ”캐션“” */
+  function jinaIg(clean) {
+    return reqText('https://r.jina.ai/' + clean, 12000)
+      .then(function (txt) {
+        if (!txt) return {};
+        var t = String(txt);
+        var out = {};
+        var mt = /^Title:\s*([\s\S]*?)(?:\n\s*\n|Markdown Content:)/m.exec(t);
+        var raw = mt ? mt[1].trim() : '';
+        var am = /^([\s\S]+?)\s+on Instagram:\s*([\s\S]*)$/i.exec(raw);
+        var author = am ? am[1].replace(/^["“”']+|["“”']+$/g, '').trim() : '';
+        var cap = stripIgCaption(am ? am[2] : raw);
+        if (!cap) {
+          var idx = t.indexOf('Markdown Content:');
+          if (idx > -1) {
+            cap = stripIgCaption(t.slice(idx + 17).split('\n').filter(function (l) { return l.trim(); }).slice(0, 8).join('\n'));
+          }
+        }
+        if (author) out.site = 'Instagram · ' + author.slice(0, 20);
+        var tt = igTitle(author, cap);
+        if (tt) out.title = tt;
+        if (cap) out.desc = cap;
+        out.author = author;
+        return out;
+      })
+      .catch(function () { return {}; });
+  }
+
+  function instagramMeta(url) {
+    var clean = cleanIgUrl(url) || url;
+    return microlinkIg(clean).then(function (m) {
+      if (m.title && m.desc) return m;
+      return jinaIg(clean).then(function (j) {
+        return {
+          title: m.title || j.title || '',
+          desc: m.desc || j.desc || '',
+          site: m.site || j.site || 'Instagram',
+          author: m.author || j.author || ''
+        };
+      });
+    });
+  }
+
   function fetchMeta(url) {
     var out = { thumb: thumbFor(url), title: '', site: '', desc: '' };
     var y = ytId(url);
@@ -1446,10 +2105,15 @@
       : Promise.resolve();
 
     if (igCode(url)) {
-      /* Instagram keeps its caption behind a login; the media route still
-         hands back the post image, and the platform card covers the rest */
+      /* the reel's own caption carries the author and the summary; a
+         thumbnail still comes from the media route */
       out.site = 'Instagram';
-      return start.then(function () { return out; });
+      return instagramMeta(url).then(function (m) {
+        if (m.title) out.title = m.title;
+        if (m.desc) out.desc = m.desc;
+        if (m.site) out.site = m.site;
+        return out;
+      });
     }
 
     return start
@@ -1506,9 +2170,9 @@
 
   function loadMeta(id) {
     var it = byId(id);
-    if (!it || !it.url) return;
+    if (!it || !it.url) return Promise.resolve(false);
     var asked = it.url;
-    fetchMeta(asked).then(function (m) {
+    return fetchMeta(asked).then(function (m) {
       var cur = byId(id);
       if (!cur || cur.url !== asked) return;
       if (m.thumb) cur.thumb = m.thumb;
@@ -1544,6 +2208,92 @@
     paintDetail();
     render();
     loadMeta(it.id);
+  }
+
+  /* --- summaries that never arrived: reels saved before this version have
+     a platform title and no summary. They are filled in a few at a time in
+     the background, with a pause between so no service is hammered. --- */
+
+  function readSumTried() {
+    try {
+      var raw = localStorage.getItem(SUM_TRIED_LS);
+      var obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+    } catch (e) { return {}; }
+  }
+
+  function writeSumTried(map) {
+    try { localStorage.setItem(SUM_TRIED_LS, JSON.stringify(map)); } catch (e) {}
+  }
+
+  function markSumTried(id) {
+    var map = readSumTried();
+    var now = Date.now();
+    map[id] = new Date(now).toISOString();
+    var keys = Object.keys(map);
+    if (keys.length > 200) {
+      keys.sort(function (a, b) { return String(map[a]).localeCompare(String(map[b])); });
+      keys.slice(0, keys.length - 200).forEach(function (k) { delete map[k]; });
+    }
+    writeSumTried(map);
+  }
+
+  function backfillOne(it) {
+    if (!it || !it.url) return Promise.resolve(false);
+    if (!igCode(it.url)) {
+      /* other sites go through the ordinary metadata path */
+      loadMeta(it.id);
+      return Promise.resolve(false);
+    }
+    var clean = cleanIgUrl(it.url);
+    return instagramMeta(it.url).then(function (m) {
+      var live = byId(it.id);
+      if (!live) return false;
+      var changed = false;
+      if (m.title && !live.titleLocked) { live.title = m.title; changed = true; }
+      if (m.site && !live.site) live.site = m.site;
+      if (m.desc) summarizeInto(live, { desc: m.desc });
+      if (changed) {
+        live.updatedAt = new Date().toISOString();
+        persist(live);
+      }
+      render();
+      if (currentSheet === 'detailSheet' && detailId === live.id) paintDetail();
+      if (changed) ghTouch();
+      return changed;
+    }).catch(function () { return false; });
+  }
+
+  function backfillSummaries() {
+    var tried = readSumTried();
+    var now = Date.now();
+    var cands = items.filter(function (it) {
+      if (!it.url || it.summaryLocked) return false;
+      if (String(it.summary || '').trim()) return false;
+      if (it.metaState === 'loading') return false;
+      var t = Date.parse(tried[it.id] || '');
+      if (!isNaN(t) && now - t < 12 * 3600 * 1000) return false;
+      return true;
+    });
+    cands.sort(function (a, b) {
+      var ai = igCode(a.url) ? 0 : 1;
+      var bi = igCode(b.url) ? 0 : 1;
+      if (ai !== bi) return ai - bi;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+    cands = cands.slice(0, 6);
+    if (!cands.length) return;
+
+    var i = 0;
+    function next() {
+      if (i >= cands.length) return;
+      var target = cands[i++];
+      var live = byId(target.id);
+      if (!live) return next();
+      markSumTried(live.id);
+      backfillOne(live).then(function () { setTimeout(next, 3200); });
+    }
+    setTimeout(next, 2600);
   }
 
   /* ------------------------------------------------------------------ *
@@ -2392,9 +3142,10 @@
 
   function exportJson() {
     var payload = {
-      app: 'yeji-archive', version: 5, exportedAt: new Date().toISOString(),
+      app: 'yeji-archive', version: 6, exportedAt: new Date().toISOString(),
       items: items, tags: tags, tagsAt: tagsAt,
-      memos: memos, deletedMemoIds: memoDeleted
+      memos: memos, deletedMemoIds: memoDeleted,
+      localEvents: localEvents, deletedEventIds: eventDeleted
     };
     var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     var a = document.createElement('a');
@@ -2629,8 +3380,27 @@
     }
     mDelSig.sort();
     var tSig = ((state && Array.isArray(state.tags)) ? state.tags : []).join('~') + '@' + ((state && state.tagsAt) || '');
+
+    var evSig = [];
+    var evList = (state && state.localEvents) || [];
+    for (var e = 0; e < evList.length; e++) evSig.push(evList[e].id + '@' + stampOfEvent(evList[e]));
+    evSig.sort();
+    var evDelSig = [];
+    var evDel = (state && state.eventDeleted) || {};
+    for (var ek in evDel) {
+      if (Object.prototype.hasOwnProperty.call(evDel, ek)) evDelSig.push(ek + '@' + evDel[ek]);
+    }
+    evDelSig.sort();
+
+    var calSig = [];
+    var calList = (state && state.calendarEvents) || [];
+    for (var g = 0; g < calList.length; g++) calSig.push(calList[g].id + '@' + (calList[g].updatedAt || calList[g].start));
+    calSig.sort();
+
     return itemsSig.join(',') + '|' + delSig.join(',') + '|t:' + tSig +
-      '|m:' + memoSig.join(',') + '|md:' + mDelSig.join(',');
+      '|m:' + memoSig.join(',') + '|md:' + mDelSig.join(',') +
+      '|e:' + evSig.join(',') + '|ed:' + evDelSig.join(',') +
+      '|c:' + ((state && state.calSyncedAt) || '') + '*' + calSig.join(',');
   }
 
   /* the same rules for both stores: newest record wins, tombstones stop a
@@ -2696,7 +3466,33 @@
         outTagsAt = remote.tagsAt ? String(remote.tagsAt) : null;
       }
     }
-    return { items: out, deleted: del, tags: outTags, tagsAt: outTagsAt, memos: outMemos, memoDeleted: mDel };
+    var sched = mergeSchedule(eventDeleted, remote);
+    return {
+      items: out, deleted: del, tags: outTags, tagsAt: outTagsAt, memos: outMemos, memoDeleted: mDel,
+      localEvents: sched.localEvents, eventDeleted: sched.eventDeleted,
+      calendarEvents: sched.calendarEvents, calSyncedAt: sched.calSyncedAt
+    };
+  }
+
+  /* --- the schedule merges too: google events are one snapshot from the
+     private file, the events written here are records with tombstones --- */
+
+  function mergeSchedule(localDel, remote) {
+    var evDel = {};
+    collectTombstones(evDel, localDel);
+    collectTombstones(evDel, remote && remote.eventDeleted);
+    var outLocal = mergeRecords(localEvents, (remote && remote.localEvents) || [], evDel, stampOfEvent);
+
+    var outCal = calendarEvents.slice();
+    var outCalAt = calSyncedAt;
+    if (remote && Array.isArray(remote.calendarEvents)) {
+      var rAt = String(remote.calendarSyncedAt || '');
+      if (!outCal.length || rAt >= String(calSyncedAt || '')) {
+        outCal = remote.calendarEvents;
+        outCalAt = remote.calendarSyncedAt || outCalAt;
+      }
+    }
+    return { localEvents: outLocal, eventDeleted: evDel, calendarEvents: outCal, calSyncedAt: outCalAt };
   }
 
   function cleanItem(it) {
@@ -2743,6 +3539,33 @@
     };
   }
 
+  function cleanEvent(g) {
+    return {
+      id: g.id,
+      title: g.title || '',
+      start: g.start || '',
+      end: g.end || '',
+      allDay: !!g.allDay,
+      calendarName: g.calendarName || '',
+      location: g.location || '',
+      description: g.description || '',
+      htmlLink: g.htmlLink || '',
+      source: 'google',
+      updatedAt: g.updatedAt || g.start || null
+    };
+  }
+
+  function cleanLocalEvent(e) {
+    return {
+      id: e.id,
+      title: e.title || '',
+      date: e.date || '',
+      time: e.time || '',
+      note: e.note || '',
+      updatedAt: stampOfEvent(e) || null
+    };
+  }
+
   function buildPayload(state) {
     return {
       app: 'yeji-archive',
@@ -2753,12 +3576,19 @@
       tags: ((state && Array.isArray(state.tags)) ? state.tags : tags).slice(0, TAG_MAX),
       tagsAt: (state && state.tagsAt) || tagsAt || null,
       memos: ((state && state.memos) || []).map(cleanMemo),
-      deletedMemoIds: pruneTombstones((state && state.memoDeleted) || {})
+      deletedMemoIds: pruneTombstones((state && state.memoDeleted) || {}),
+      calendarEvents: ((state && state.calendarEvents) || calendarEvents).map(cleanEvent),
+      calendarSyncedAt: (state && state.calSyncedAt) || calSyncedAt || null,
+      localEvents: ((state && state.localEvents) || localEvents).map(cleanLocalEvent),
+      deletedEventIds: pruneTombstones((state && state.eventDeleted) || eventDeleted)
     };
   }
 
   function applyMerged(merged) {
-    var before = stateSig({ items: items, deleted: deleted, tags: tags, tagsAt: tagsAt, memos: memos, memoDeleted: memoDeleted });
+    var before = stateSig({
+      items: items, deleted: deleted, tags: tags, tagsAt: tagsAt, memos: memos, memoDeleted: memoDeleted,
+      localEvents: localEvents, eventDeleted: eventDeleted, calendarEvents: calendarEvents, calSyncedAt: calSyncedAt
+    });
     var after = stateSig(merged);
     if (before === after) return false;
 
@@ -2786,6 +3616,22 @@
       saveTags();
     }
 
+    /* the schedule: local events and their tombstones, and the google
+       snapshot the private file carries */
+    if (Array.isArray(merged.localEvents)) {
+      localEvents = merged.localEvents.map(normLocalEvent).filter(Boolean);
+      saveLocalEvents();
+    }
+    if (merged.eventDeleted && typeof merged.eventDeleted === 'object') {
+      eventDeleted = merged.eventDeleted;
+      writeEventDeleted();
+    }
+    if (Array.isArray(merged.calendarEvents)) {
+      calendarEvents = merged.calendarEvents.map(normGoogleEvent).filter(Boolean);
+    }
+    if (merged.calSyncedAt) calSyncedAt = merged.calSyncedAt;
+    saveCalendar();
+
     if (idbOk) {
       next.forEach(function (it) {
         var old = prev[it.id];
@@ -2802,6 +3648,7 @@
       lsSetMemos();
     }
     if (currentSheet === 'detailSheet') paintDetail();
+    if (view === 'calendar') paintCalendar();
     return true;
   }
 
@@ -2836,7 +3683,14 @@
       tagsAt: (!Array.isArray(data) && data.tagsAt) ? String(data.tagsAt) : null,
       memos: (!Array.isArray(data) && Array.isArray(data.memos)) ? data.memos.map(normalizeMemo).filter(Boolean) : null,
       memoDeleted: (!Array.isArray(data) && (data.deletedMemoIds || data.deletedMemos) && typeof (data.deletedMemoIds || data.deletedMemos) === 'object')
-        ? (data.deletedMemoIds || data.deletedMemos) : null
+        ? (data.deletedMemoIds || data.deletedMemos) : null,
+      calendarEvents: (!Array.isArray(data) && Array.isArray(data.calendarEvents))
+        ? data.calendarEvents.map(normGoogleEvent).filter(Boolean) : null,
+      calendarSyncedAt: (!Array.isArray(data) && data.calendarSyncedAt) ? String(data.calendarSyncedAt) : null,
+      localEvents: (!Array.isArray(data) && Array.isArray(data.localEvents))
+        ? data.localEvents.map(normLocalEvent).filter(Boolean) : null,
+      eventDeleted: (!Array.isArray(data) && data.deletedEventIds && typeof data.deletedEventIds === 'object')
+        ? data.deletedEventIds : null
     };
   }
 
@@ -2913,7 +3767,11 @@
           tags: remote.tags || [],
           tagsAt: remote.tagsAt || null,
           memos: remote.memos || [],
-          memoDeleted: remote.memoDeleted || {}
+          memoDeleted: remote.memoDeleted || {},
+          localEvents: remote.localEvents || [],
+          eventDeleted: remote.eventDeleted || {},
+          calendarEvents: remote.calendarEvents || [],
+          calSyncedAt: remote.calendarSyncedAt || null
         });
         var mergedSig = stateSig(merged);
         if (!remote.exists || mergedSig !== remoteSig) return ghPutRemote(merged, 0);
@@ -2988,6 +3846,7 @@
 
     refreshSyncSheet();
     refreshSetRows();
+    if (view === 'calendar') paintCalStatus();
   }
 
   function refreshSyncSheet() {
@@ -3311,8 +4170,80 @@
       if (!b) return;
       var kind = b.getAttribute('data-fol');
       if (kind === 'memo') { setView('memo'); return; }
+      if (kind === 'calendar') { setView('calendar'); return; }
       if (kind === 'untagged') { openFolder({ type: 'untagged' }); return; }
       openFolder({ type: 'tag', tag: b.getAttribute('data-tag') || '' });
+    });
+
+    /* schedule */
+    $('calNewBtn').addEventListener('click', function () { openEventEditor(null); });
+    $('calPrev').addEventListener('click', function () {
+      if (!calMonth) calMonth = monthOf(todayKey());
+      calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1);
+      calSel = null;
+      render();
+    });
+    $('calNext').addEventListener('click', function () {
+      if (!calMonth) calMonth = monthOf(todayKey());
+      calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1);
+      calSel = null;
+      render();
+    });
+    $('calToday').addEventListener('click', function () {
+      calMonth = monthOf(todayKey());
+      calSel = null;
+      render();
+    });
+    $('calGrid').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-day]');
+      if (!b) return;
+      var k = b.getAttribute('data-day');
+      calSel = calSel === k ? null : k;
+      if (calSel) calMonth = monthOf(calSel);
+      render();
+    });
+    $('calClear').addEventListener('click', function () {
+      calSel = null;
+      render();
+    });
+    $('calRefresh').addEventListener('click', function () {
+      if (!ghToken) { openSyncSheet(); return; }
+      var btn = this;
+      btn.disabled = true;
+      ghState = 'syncing';
+      flushSyncUI();
+      paintCalStatus();
+      ghSync().then(function () {
+        btn.disabled = false;
+        paintCalStatus();
+        render();
+        toast(ghState === 'error' ? '동기화하지 못했어요' : '구글 캘린더를 새로 고쳤어요');
+      });
+    });
+    $('calList').addEventListener('click', function (e) {
+      var row = e.target.closest('[data-ev]');
+      if (!row) return;
+      openEventDetail(row.getAttribute('data-ev'));
+    });
+    $('calList').addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      var row = e.target.closest('[data-ev]');
+      if (!row) return;
+      e.preventDefault();
+      openEventDetail(row.getAttribute('data-ev'));
+    });
+    $('evSave').addEventListener('click', saveEvent);
+    $('evDel').addEventListener('click', function () {
+      var id = editingEvent;
+      if (!id) return;
+      confirmSheet('일정을 지울까요?', '앱에 적어 둔 일정만 지웁니다. 구글 캘린더에 있는 일정은 그대로 남아요.', '지우기', function () {
+        closeSheet('eventSheet');
+        editingEvent = null;
+        removeLocalEvent(id);
+      });
+    });
+    $('evTime').addEventListener("keydown", function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); saveEvent(); }
     });
 
     /* voice memo */
@@ -3615,6 +4546,7 @@
     loadTags();
     loadGemini();
     loadSyncSettings();
+    loadCalendar();
     bind();
     openDB().then(function (handle) {
       db = handle;
@@ -3643,6 +4575,7 @@
     flushSyncUI();
     handleShare();
     warmPreviews();
+    backfillSummaries();
     registerSW();
     if (ghToken) ghSync();
   }
@@ -3683,7 +4616,9 @@
       return {
         token: !!ghToken, repo: ghRepo, sha: ghSha, status: ghState, error: ghError,
         last: ghLastSync, items: items, deleted: deleted,
-        memos: memos, memoDeleted: memoDeleted, view: view
+        memos: memos, memoDeleted: memoDeleted, view: view,
+        calendar: calendarEvents.length, calSyncedAt: calSyncedAt,
+        localEvents: localEvents, eventDeleted: eventDeleted
       };
     },
     setToken: function (token, repo) {
@@ -3704,7 +4639,9 @@
     payload: function () {
       return buildPayload({
         items: items, deleted: deleted, tags: tags, tagsAt: tagsAt,
-        memos: memos, memoDeleted: memoDeleted
+        memos: memos, memoDeleted: memoDeleted,
+        localEvents: localEvents, eventDeleted: eventDeleted,
+        calendarEvents: calendarEvents, calSyncedAt: calSyncedAt
       });
     },
     go: function (name) { setView(name); },
@@ -3718,6 +4655,43 @@
       persistMemo(m);
       render();
       return m;
+    },
+    /* the schedule tab, for the release checks */
+    calendar: {
+      set: function (list, at) {
+        calendarEvents = (Array.isArray(list) ? list : []).map(normGoogleEvent).filter(Boolean);
+        calSyncedAt = at || new Date().toISOString();
+        saveCalendar();
+        render();
+        return calendarEvents.length;
+      },
+      add: function (title, date, time, note) {
+        var ev = normLocalEvent({ id: evUid(), title: title, date: date, time: time, note: note, updatedAt: new Date().toISOString() });
+        if (!ev) return null;
+        localEvents.push(ev);
+        saveLocalEvents();
+        render();
+        return ev;
+      },
+      sel: function (k) {
+        calSel = k || null;
+        if (k) calMonth = monthOf(k);
+        render();
+        return calSel;
+      },
+      month: function (k) {
+        calMonth = monthOf(k || todayKey());
+        calSel = null;
+        render();
+      },
+      list: function () { return allEvents(); },
+      local: function () { return localEvents.slice(); },
+      syncedAt: function () { return calSyncedAt; },
+      template: function (id) {
+        var ev = eventById(id);
+        return ev ? gcalTemplate(ev) : '';
+      },
+      merge: function (remote) { return mergeState(items, deleted, remote || {}); }
     },
     setGemini: function (k) { saveGemini(k); refreshSetRows(); return !!geminiKey; },
     search: function (q) { return collectHits(searchTerms(q), String(q || '').toLowerCase()); },
