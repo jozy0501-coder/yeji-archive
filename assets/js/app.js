@@ -7,10 +7,13 @@
    * ------------------------------------------------------------------ */
 
   var DB_NAME = 'yejiArchive';
-  var DB_VER = 1;
+  var DB_VER = 2;
   var STORE = 'items';
+  var MEMO_STORE = 'memos';
   var LS_KEY = 'yejiArchive:v2:items';
+  var MEMO_LS = 'yejiArchive:v5:memos';
   var TAG_LS = 'yejiArchive:v4:tags';
+  var GEM_LS = 'yejiArchive:v5:gemini';
 
   var SAVE_TARGETS = [
     { key: 'naver-map', label: '네이버 지도', mark: 'N' },
@@ -80,7 +83,10 @@
   var ICONS = {
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
     chev: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
-    open: '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14.5V20H4V6h5.5"/></svg>'
+    open: '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14.5V20H4V6h5.5"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.6h5.8l1.6 2.1h9.6v8.7a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6z"/></svg>',
+    inbox: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13.5V19h16v-5.5M4 13.5l2-8h12l2 8M4 13.5h5l1 2h4l1-2h5"/></svg>',
+    memo: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.6" y="4.4" width="5" height="5" rx="1.5"/><path d="M11.8 6.9h8.6M3.6 14.6h5M11.8 15h8.6M3.6 19.1h5M11.8 19.1h8.6"/></svg>'
   };
 
   /* the sheet starts with these ten; the list itself is the user's to add
@@ -102,9 +108,20 @@
    * ------------------------------------------------------------------ */
 
   var items = [];
-  var tab = 'inbox';
+  var memos = [];
+  var view = 'home'; /* home | inbox | memo | profile | folder */
+  var feed = 'all'; /* home feed filter: all | inbox | done */
+  var folderKey = null; /* {type:'tag', tag} | {type:'untagged'} */
   var q = '';
+  var searchOpen = false;
   var tagFilter = '';
+  var editingMemo = null;
+  var recog = null;
+  var recOn = false;
+  var voiceFinal = '';
+  var voiceInterim = '';
+  var geminiKey = '';
+  var voiceBusy = false;
   var tags = TAG_DEFAULTS.slice();
   var tagsAt = null;
   var tagEdit = false;
@@ -133,6 +150,7 @@
   var GH_LS_TOKEN = 'gh_token';
   var GH_LS_REPO = 'gh_repo';
   var GH_LS_DEL = 'yejiArchive:v3:deleted';
+  var GH_LS_MDEL = 'yejiArchive:v5:deletedMemos';
   var GH_MAX_BYTES = 20 * 1024 * 1024;
 
   var ghToken = '';
@@ -146,6 +164,7 @@
   var ghPending = false;
   var ghLastResume = 0;
   var deleted = {};
+  var memoDeleted = {};
 
   function $(id) { return document.getElementById(id); }
 
@@ -516,6 +535,7 @@
       req.onupgradeneeded = function () {
         var d = req.result;
         if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE, { keyPath: 'id' });
+        if (!d.objectStoreNames.contains(MEMO_STORE)) d.createObjectStore(MEMO_STORE, { keyPath: 'id' });
       };
       req.onsuccess = function () { resolve(req.result); };
       req.onerror = function () { resolve(null); };
@@ -523,24 +543,26 @@
     });
   }
 
-  function idbAll() {
+  function idbAll(store) {
+    store = store || STORE;
     return new Promise(function (resolve) {
       if (!db) return resolve(null);
       try {
-        var t = db.transaction(STORE, 'readonly');
-        var r = t.objectStore(STORE).getAll();
+        var t = db.transaction(store, 'readonly');
+        var r = t.objectStore(store).getAll();
         r.onsuccess = function () { resolve(r.result || []); };
         r.onerror = function () { resolve(null); };
       } catch (e) { resolve(null); }
     });
   }
 
-  function idbPut(item) {
+  function idbPut(item, store) {
+    store = store || STORE;
     return new Promise(function (resolve) {
       if (!db) return resolve(false);
       try {
-        var t = db.transaction(STORE, 'readwrite');
-        t.objectStore(STORE).put(item);
+        var t = db.transaction(store, 'readwrite');
+        t.objectStore(store).put(item);
         t.oncomplete = function () { resolve(true); };
         t.onerror = function () { resolve(false); };
         t.onabort = function () { resolve(false); };
@@ -548,12 +570,13 @@
     });
   }
 
-  function idbDel(id) {
+  function idbDel(id, store) {
+    store = store || STORE;
     return new Promise(function (resolve) {
       if (!db) return resolve(false);
       try {
-        var t = db.transaction(STORE, 'readwrite');
-        t.objectStore(STORE).delete(id);
+        var t = db.transaction(store, 'readwrite');
+        t.objectStore(store).delete(id);
         t.oncomplete = function () { resolve(true); };
         t.onerror = function () { resolve(false); };
         t.onabort = function () { resolve(false); };
@@ -613,14 +636,79 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * memos — typed by hand or carried in by the voice sheet. Small text,
+   * kept in its own store and in the same private sync file (memos /
+   * deletedMemoIds), so an old file without them still opens.
+   * ------------------------------------------------------------------ */
+
+  function memoUid() {
+    return 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  function memoTitle(text) {
+    var line = String(text || '').split(/\n/)[0].replace(/\s+/g, ' ').trim();
+    line = line.replace(/^[-*·\s]+/, '');
+    if (line.length <= 26) return line || '제목 없는 메모';
+    return line.slice(0, 26).replace(/[\s,.;:]+$/, '') + '…';
+  }
+
+  function stampOfMemo(m) {
+    return (m && (m.updatedAt || m.createdAt)) || '';
+  }
+
+  function normalizeMemo(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var text = String(raw.text != null ? raw.text : (raw.memo || '')).trim();
+    var title = String(raw.title || '').trim();
+    if (!text && !title) return null;
+    var src = raw.source === 'manual' || raw.source === 'voice' || raw.source === 'voice-ai' ? raw.source : 'manual';
+    return {
+      id: String(raw.id || memoUid()),
+      title: (title || memoTitle(text)).slice(0, 80),
+      text: text.slice(0, 8000),
+      source: src,
+      createdAt: raw.createdAt || new Date().toISOString(),
+      updatedAt: raw.updatedAt || null
+    };
+  }
+
+  function memoById(id) {
+    for (var i = 0; i < memos.length; i++) if (memos[i].id === id) return memos[i];
+    return null;
+  }
+
+  function lsMemos() {
+    try {
+      var raw = localStorage.getItem(MEMO_LS);
+      var list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
+    } catch (e) { return []; }
+  }
+
+  function lsSetMemos() {
+    try { localStorage.setItem(MEMO_LS, JSON.stringify(memos)); } catch (e) {}
+  }
+
+  function persistMemo(m) {
+    if (!idbOk) { lsSetMemos(); return; }
+    idbPut(m, MEMO_STORE).then(function (ok) { if (!ok) { idbOk = false; lsSetMemos(); } });
+  }
+
+  function persistMemoRemove(id) {
+    if (!idbOk) { lsSetMemos(); return; }
+    idbDel(id, MEMO_STORE).then(function (ok) { if (!ok) { idbOk = false; lsSetMemos(); } });
+  }
+
+  /* ------------------------------------------------------------------ *
    * rendering
    * ------------------------------------------------------------------ */
 
   function counts() {
-    var c = { inbox: 0, done: 0 };
+    var c = { all: items.length, inbox: 0, done: 0, untagged: 0, memos: memos.length };
     items.forEach(function (it) {
       if (it.status === 'done') c.done++;
       else c.inbox++;
+      if (!(it.tags || []).length) c.untagged++;
     });
     return c;
   }
@@ -652,7 +740,8 @@
     return html;
   }
 
-  function cardHtml(it) {
+  function cardHtml(it, opts) {
+    opts = opts || {};
     var d = detect(it.url);
     var done = it.status === 'done';
     var host = shortHost(it.url);
@@ -683,10 +772,14 @@
     html += '<div class="acts">';
     if (done) {
       html += '<button class="btn btn-line" data-act="back" type="button">대기로 되돌리기</button>';
+      html += '<button class="btn btn-plain" data-act="open" type="button">' + (nTags ? '태그 ' + nTags : '분류') + '</button>';
+    } else if (opts.classify) {
+      html += '<button class="btn btn-primary" data-act="open" type="button">태그 고르기</button>';
+      html += '<button class="btn btn-plain" data-act="done" type="button">저장 완료</button>';
     } else {
       html += '<button class="btn btn-primary" data-act="done" type="button">저장 완료</button>';
+      html += '<button class="btn btn-plain" data-act="open" type="button">' + (nTags ? '태그 ' + nTags : '분류') + '</button>';
     }
-    html += '<button class="btn btn-plain" data-act="open" type="button">' + (nTags ? '태그 ' + nTags : '분류') + '</button>';
     html += '</div>';
 
     html += '</div></article>';
@@ -728,52 +821,232 @@
     $('filterChips').innerHTML = html;
   }
 
-  function render() {
+  function sortNewest(list) {
+    return list.sort(function (a, b) {
+      var ka = a.status === 'done' ? (a.completedAt || a.createdAt) : a.createdAt;
+      var kb = b.status === 'done' ? (b.completedAt || b.createdAt) : b.createdAt;
+      return String(kb).localeCompare(String(ka));
+    });
+  }
+
+  function folderTitle() {
+    if (!folderKey) return '폴더';
+    if (folderKey.type === 'untagged') return '미분류';
+    return folderKey.tag || '폴더';
+  }
+
+  function folderItems() {
+    if (!folderKey) return [];
+    if (folderKey.type === 'untagged') {
+      return items.filter(function (it) { return !(it.tags || []).length; });
+    }
+    return items.filter(function (it) { return (it.tags || []).indexOf(folderKey.tag) >= 0; });
+  }
+
+  function paintTabBar() {
+    var active = view === 'folder' ? 'profile' : view;
+    ['home', 'inbox', 'memo', 'profile'].forEach(function (v) {
+      var b = $('nav' + v.charAt(0).toUpperCase() + v.slice(1));
+      if (!b) return;
+      var on = active === v;
+      b.classList.toggle('is-on', on);
+      if (on) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+  }
+
+  function paintFeedSeg() {
     var c = counts();
+    $('nAll').textContent = c.all;
     $('nInbox').textContent = c.inbox;
     $('nDone').textContent = c.done;
+    [['all', 'feedAll'], ['inbox', 'feedInbox'], ['done', 'feedDone']].forEach(function (p) {
+      var b = $(p[1]);
+      if (!b) return;
+      b.classList.toggle('is-on', feed === p[0]);
+      b.setAttribute('aria-selected', feed === p[0] ? 'true' : 'false');
+    });
+  }
 
+  function paintHead() {
+    var titles = { home: 'Archive', inbox: '동영상', memo: '메모', profile: '내 프로필', folder: folderTitle() };
+    $('headTitle').textContent = titles[view] || 'Archive';
+
+    var home = view === 'home';
+    $('headHomeActions').hidden = !home;
+    $('syncPill').hidden = !home;
+    $('backBtn').hidden = view !== 'folder';
+    $('headSubActions').hidden = view !== 'memo';
+    $('searchRow').hidden = !(home && searchOpen);
+    $('searchBtn').setAttribute('aria-pressed', searchOpen ? 'true' : 'false');
+    $('floaters').hidden = !home;
+
+    var c = counts();
+    var sub = '';
+    if (view === 'inbox') sub = c.untagged ? ('아직 분류하지 않은 공유 페이지 ' + c.untagged + '개') : '모두 분류했어요';
+    else if (view === 'memo') sub = c.memos ? (c.memos + '개 · 말하거나 적어 둔 메모') : '말하거나 적어 둔 메모';
+    else if (view === 'folder') sub = folderItems().length + '개';
+    $('subMeta').hidden = home || !sub;
+    $('subMetaText').textContent = sub;
+  }
+
+  function paintHome() {
     /* a filter whose tag no longer exists is dropped before the list is built */
     if (tagFilter && usedTags().indexOf(tagFilter) < 0) tagFilter = '';
 
-    $('tabInbox').classList.toggle('is-on', tab === 'inbox');
-    $('tabDone').classList.toggle('is-on', tab === 'done');
-    $('tabInbox').setAttribute('aria-selected', tab === 'inbox' ? 'true' : 'false');
-    $('tabDone').setAttribute('aria-selected', tab === 'done' ? 'true' : 'false');
-
-    var list = items.filter(function (it) { return it.status === (tab === 'done' ? 'done' : 'inbox'); });
+    var list = items.filter(function (it) { return feed === 'all' || it.status === feed; });
     if (tagFilter) list = list.filter(function (it) { return (it.tags || []).indexOf(tagFilter) >= 0; });
     list = list.filter(matches);
-    list.sort(function (a, b) {
-      var ka = tab === 'done' ? (a.completedAt || a.createdAt) : a.createdAt;
-      var kb = tab === 'done' ? (b.completedAt || b.createdAt) : b.createdAt;
-      return String(kb).localeCompare(String(ka));
-    });
+    sortNewest(list);
 
-    $('list').innerHTML = list.map(cardHtml).join('');
+    $('listHome').innerHTML = list.map(function (it) { return cardHtml(it, {}); }).join('');
     paintFilters();
-    $('empty').hidden = list.length > 0;
+    paintFeedSeg();
+    $('feedRow').hidden = items.length === 0;
+
+    $('emptyHome').hidden = list.length > 0;
     $('foot').hidden = items.length === 0;
+    $('foot').textContent = ghToken
+      ? '이 기기와 GitHub 비공개 저장소에 함께 저장됩니다'
+      : '모든 기록은 이 기기에만 저장됩니다';
 
     if (!list.length) {
       if (q) {
-        $('emptyTitle').textContent = '검색 결과가 없어요';
-        $('emptyText').innerHTML = '다른 말로 찾아보거나 검색을 지워 주세요.';
+        $('emptyHomeTitle').textContent = '검색 결과가 없어요';
+        $('emptyHomeText').innerHTML = '다른 말로 찾아보거나 검색을 지워 주세요.';
       } else if (tagFilter) {
-        $('emptyTitle').textContent = '‘' + tagFilter + '’에 담긴 게 없어요';
-        $('emptyText').innerHTML = '카드를 눌러 태그를 붙이면<br>여기서 태그별로 모아 볼 수 있어요.';
-      } else if (tab === 'done') {
-        $('emptyTitle').textContent = '완료한 항목이 없어요';
-        $('emptyText').innerHTML = '저장을 마친 링크에 <b>저장 완료</b>를 누르면<br>어디에 저장했는지와 함께 여기로 옮겨집니다.';
+        $('emptyHomeTitle').textContent = '‘' + tagFilter + '’에 담긴 게 없어요';
+        $('emptyHomeText').innerHTML = '카드를 눌러 태그를 붙이면<br>여기서 태그별로 모아 볼 수 있어요.';
+      } else if (feed === 'done') {
+        $('emptyHomeTitle').textContent = '완료한 항목이 없어요';
+        $('emptyHomeText').innerHTML = '저장을 마친 링크에 <b>저장 완료</b>를 누르면<br>어디에 저장했는지와 함께 여기로 옮겨집니다.';
+      } else if (feed === 'inbox') {
+        $('emptyHomeTitle').textContent = '대기 중인 항목이 없어요';
+        $('emptyHomeText').innerHTML = '인스타·유튜브에서 링크를 복사한 뒤<br>위의 + 를 누르면 바로 담깁니다.';
       } else {
-        $('emptyTitle').textContent = '인박스가 비어 있어요';
-        $('emptyText').innerHTML = '인스타·유튜브에서 링크를 복사한 뒤<br>아래 + 버튼을 누르면 바로 담깁니다.';
+        $('emptyHomeTitle').textContent = '아직 담긴 게 없어요';
+        $('emptyHomeText').innerHTML = '인스타·유튜브에서 링크를 복사한 뒤<br>위의 + 를 누르면 바로 담깁니다.';
       }
     }
 
     $('searchBtn').hidden = items.length === 0;
-    if (items.length === 0 && !$('searchRow').hidden) toggleSearch(false);
-    $('menuClearDone').disabled = c.done === 0;
+    if (items.length === 0 && searchOpen) toggleSearch(false);
+  }
+
+  function paintInbox() {
+    var list = items.filter(function (it) { return !(it.tags || []).length; });
+    sortNewest(list);
+    $('listInbox').innerHTML = list.map(function (it) { return cardHtml(it, { classify: true }); }).join('');
+    $('emptyInbox').hidden = list.length > 0;
+  }
+
+  function paintFolder() {
+    if (!folderKey) { view = 'profile'; render(); return; }
+    var list = folderItems().slice();
+    sortNewest(list);
+    $('listFolder').innerHTML = list.map(function (it) {
+      return cardHtml(it, { classify: !(it.tags || []).length });
+    }).join('');
+    $('emptyFolder').hidden = list.length > 0;
+  }
+
+  function paintProfile() {
+    var c = counts();
+    $('pItems').textContent = c.all;
+    $('pMemos').textContent = c.memos;
+    $('pSub').textContent = c.untagged
+      ? ('미분류 ' + c.untagged + '개가 분류를 기다리고 있어요')
+      : (c.all ? '모두 분류했어요' : '담은 링크가 아직 없어요');
+
+    var byTag = {};
+    items.forEach(function (it) {
+      (it.tags || []).forEach(function (t) { byTag[t] = (byTag[t] || 0) + 1; });
+    });
+    var rows = tags.map(function (t, i) { return { tag: t, at: i, n: byTag[t] || 0 }; });
+    rows.sort(function (a, b) { return (b.n - a.n) || (a.at - b.at); });
+
+    var html = '<button type="button" class="folder-row' + (c.untagged ? '' : ' muted') + '" role="listitem" data-fol="untagged">' +
+      '<span class="folder-dot" aria-hidden="true">' + ICONS.inbox + '</span>' +
+      '<span class="folder-name">미분류</span>' +
+      '<span class="folder-n">' + c.untagged + '</span>' +
+      '<span class="set-chev" aria-hidden="true">' + ICONS.chev + '</span></button>';
+
+    html += '<button type="button" class="folder-row' + (c.memos ? '' : ' muted') + '" role="listitem" data-fol="memo">' +
+      '<span class="folder-dot" aria-hidden="true">' + ICONS.memo + '</span>' +
+      '<span class="folder-name">메모</span>' +
+      '<span class="folder-n">' + c.memos + '</span>' +
+      '<span class="set-chev" aria-hidden="true">' + ICONS.chev + '</span></button>';
+
+    html += rows.map(function (r) {
+      return '<button type="button" class="folder-row' + (r.n ? '' : ' muted') + '" role="listitem" data-fol="tag" data-tag="' + esc(r.tag) + '">' +
+        '<span class="folder-dot" aria-hidden="true">' + ICONS.folder + '</span>' +
+        '<span class="folder-name">' + esc(r.tag) + '</span>' +
+        '<span class="folder-n">' + r.n + '</span>' +
+        '<span class="set-chev" aria-hidden="true">' + ICONS.chev + '</span></button>';
+    }).join('');
+
+    $('pFolders').innerHTML = html;
+  }
+
+  function memoSourceLabel(m) {
+    if (m.source === 'manual') return '직접';
+    if (m.source === 'voice-ai') return 'AI 음성';
+    return '음성';
+  }
+
+  function paintMemos() {
+    var list = memos.slice().sort(function (a, b) {
+      return String(stampOfMemo(b)).localeCompare(String(stampOfMemo(a)));
+    });
+    $('memoList').innerHTML = list.map(function (m) {
+      var ai = m.source === 'voice-ai';
+      return '<article class="memo-card" data-memo="' + esc(m.id) + '" tabindex="0" role="button" aria-label="' + esc(m.title) + ' 열기">' +
+        '<h2 class="memo-title">' + esc(m.title) + '</h2>' +
+        (m.text ? '<p class="memo-body">' + esc(m.text) + '</p>' : '') +
+        '<div class="memo-foot">' +
+        '<span class="memo-src' + (ai ? ' ai' : '') + '">' + esc(memoSourceLabel(m)) + '</span>' +
+        '<span class="memo-when">' + esc(fmtDate(m.createdAt)) + '</span>' +
+        '</div></article>';
+    }).join('');
+    $('emptyMemo').hidden = list.length > 0;
+  }
+
+  function setView(name) {
+    view = name;
+    if (name !== 'folder') folderKey = null;
+    if (name !== 'home') {
+      searchOpen = false;
+      q = '';
+      tagFilter = '';
+      if ($('searchInput')) $('searchInput').value = '';
+    }
+    render();
+    try { window.scrollTo(0, 0); } catch (e) {}
+  }
+
+  function openFolder(key) {
+    folderKey = key;
+    view = 'folder';
+    render();
+    try { window.scrollTo(0, 0); } catch (e) {}
+  }
+
+  function render() {
+    paintHead();
+    paintTabBar();
+    $('filterRow').hidden = view !== 'home';
+    $('feedRow').hidden = view !== 'home';
+    if (view === 'home') paintHome();
+    else if (view === 'inbox') paintInbox();
+    else if (view === 'memo') paintMemos();
+    else if (view === 'profile') paintProfile();
+    else if (view === 'folder') paintFolder();
+    $('viewHome').hidden = view !== 'home';
+    $('viewInbox').hidden = view !== 'inbox';
+    $('viewMemo').hidden = view !== 'memo';
+    $('viewProfile').hidden = view !== 'profile';
+    $('viewFolder').hidden = view !== 'folder';
+    refreshSetRows();
   }
 
   /* ------------------------------------------------------------------ *
@@ -869,7 +1142,7 @@
     var dup = null;
     for (var i = 0; i < items.length; i++) if (items[i].url === url) dup = items[i];
     if (dup) {
-      tab = dup.status === 'done' ? 'done' : 'inbox';
+      feed = 'all';
       tagFilter = '';
       render();
       openDetail(dup.id);
@@ -887,7 +1160,8 @@
 
     items.push(it);
     persist(it);
-    tab = 'inbox';
+    view = 'home';
+    feed = 'all';
     if (q) { q = ''; $('searchInput').value = ''; }
     tagFilter = '';
     render();
@@ -911,7 +1185,8 @@
     it.titleLocked = true;
     items.push(it);
     persist(it);
-    tab = 'inbox';
+    view = 'home';
+    feed = 'all';
     tagFilter = '';
     render();
     toast('메모로 담았어요');
@@ -1283,7 +1558,7 @@
     it.updatedAt = it.completedAt;
     persist(it);
     closeSheet('saveSheet');
-    tab = 'done';
+    feed = 'all';
     render();
     toast('‘' + label + '’에 저장 완료로 옮겼어요');
     ghTouch();
@@ -1297,10 +1572,9 @@
     it.completedAt = null;
     it.updatedAt = new Date().toISOString();
     persist(it);
-    tab = 'inbox';
+    feed = 'all';
     render();
-    toast('대기 중으로 되돌렸어요');
-    ghTouch();
+    toast('대기 중으로 되돌렸어요');    ghTouch();
   }
 
   /* ------------------------------------------------------------------ *
@@ -1339,27 +1613,356 @@
     openSheet('confirmSheet');
   }
 
-  function openMenu() {
-    var m = $('menu');
-    var r = $('menuBtn').getBoundingClientRect();
-    m.hidden = false;
-    m.style.top = (r.bottom + 8) + 'px';
-    m.style.right = Math.max(10, window.innerWidth - r.right - 6) + 'px';
-    m.style.left = 'auto';
-    $('menuBtn').setAttribute('aria-expanded', 'true');
-    setTimeout(function () {
-      document.addEventListener('click', onDocClick, { once: true });
-    }, 0);
+  /* ------------------------------------------------------------------ *
+   * settings — sync status, the optional Gemini key, backup, about
+   * ------------------------------------------------------------------ */
+
+  function loadGemini() {
+    try { geminiKey = String(localStorage.getItem(GEM_LS) || '').trim(); } catch (e) { geminiKey = ''; }
   }
 
-  function closeMenu() {
-    if ($('menu').hidden) return;
-    $('menu').hidden = true;
-    $('menuBtn').setAttribute('aria-expanded', 'false');
+  function saveGemini(key) {
+    geminiKey = String(key || '').replace(/\s+/g, '');
+    try {
+      if (geminiKey) localStorage.setItem(GEM_LS, geminiKey);
+      else localStorage.removeItem(GEM_LS);
+    } catch (e) {}
   }
 
-  function onDocClick(e) {
-    if (!$('menu').contains(e.target) && e.target !== $('menuBtn')) closeMenu();
+  function geminiLabel() {
+    return geminiKey ? '키 저장됨 · 제목과 문장을 AI가 다듬어요' : '키 없음 · 받아쓴 그대로 저장';
+  }
+
+  function refreshSetRows() {
+    var s = $('setSyncState');
+    if (s) {
+      var label = '로컬 전용';
+      if (ghToken) {
+        if (ghSyncing || ghState === 'syncing') label = '동기화 중… ' + ghRepo;
+        else if (ghState === 'error') label = '동기화 오류 · ' + (ghError || '');
+        else if (ghLastSync) label = '마지막 동기화 ' + fmtClock(ghLastSync) + ' · ' + items.length + '개';
+        else label = '연결됨 · ' + items.length + '개 · ' + ghRepo;
+      }
+      s.textContent = label;
+    }
+    var g = $('setGeminiState');
+    if (g) g.textContent = geminiLabel();
+    var cd = $('setClearDone');
+    if (cd) {
+      var done = counts().done;
+      cd.textContent = done ? ('완료한 ' + done + '개 항목을 지웁니다') : '완료 폴더가 비어 있어요';
+    }
+  }
+
+  function openSettings() {
+    refreshSetRows();
+    openSheet('settingsSheet');
+  }
+
+  function setGMsg(msg) {
+    var el = $('gMsg');
+    if (!el) return;
+    if (!msg) { el.hidden = true; el.textContent = ''; return; }
+    el.hidden = false;
+    el.textContent = msg;
+  }
+
+  function openGeminiSheet() {
+    $('gKey').value = '';
+    $('gKey').placeholder = geminiKey ? '저장된 키 사용 중 · 바꾸려면 새로 입력' : 'AIza…';
+    setGMsg('');
+    openSheet('geminiSheet');
+  }
+
+  /* ------------------------------------------------------------------ *
+   * memos — written here, or carried in by the voice sheet
+   * ------------------------------------------------------------------ */
+
+  function openMemo(id) {
+    editingMemo = id || null;
+    var m = id ? memoById(id) : null;
+    $('memoTitle').textContent = m ? '메모 고치기' : '새 메모';
+    $('memoSub').textContent = m ? (fmtDate(m.createdAt) + ' · ' + memoSourceLabel(m)) : '생각을 짧게 적어 두세요';
+    $('mTitle').value = m ? m.title : '';
+    $('mText').value = m ? m.text : '';
+    $('mErr').hidden = true;
+    $('mDel').hidden = !m;
+    openSheet('memoSheet');
+    if (!m) setTimeout(function () { try { $('mText').focus(); } catch (e) {} }, 300);
+  }
+
+  function saveMemo() {
+    var title = $('mTitle').value.trim();
+    var text = $('mText').value.trim();
+    if (!text && !title) {
+      $('mErr').hidden = false;
+      $('mErr').textContent = '제목이나 내용을 한 줄이라도 적어 주세요.';
+      return;
+    }
+    var now = new Date().toISOString();
+    if (editingMemo) {
+      var m = memoById(editingMemo);
+      if (!m) { closeSheet('memoSheet'); return; }
+      m.title = (title || memoTitle(text)).slice(0, 80);
+      m.text = text.slice(0, 8000);
+      m.updatedAt = now;
+      persistMemo(m);
+      toast('메모를 고쳤어요');
+    } else {
+      var fresh = normalizeMemo({ id: memoUid(), title: title, text: text, source: 'manual', createdAt: now });
+      if (!fresh) return;
+      memos.push(fresh);
+      persistMemo(fresh);
+      unmarkMemoDeleted(fresh.id);
+      toast('메모를 저장했어요');
+    }
+    closeSheet('memoSheet');
+    editingMemo = null;
+    render();
+    ghTouch();
+  }
+
+  function removeMemo(id) {
+    var idx = -1;
+    for (var i = 0; i < memos.length; i++) if (memos[i].id === id) { idx = i; break; }
+    if (idx < 0) return;
+    var removed = memos[idx];
+    memos.splice(idx, 1);
+    persistMemoRemove(id);
+    markMemoDeleted(id, new Date().toISOString());
+    render();
+    toast('메모를 지웠어요', '실행 취소', function () {
+      unmarkMemoDeleted(id);
+      removed.updatedAt = new Date().toISOString();
+      memos.splice(Math.min(idx, memos.length), 0, removed);
+      persistMemo(removed);
+      render();
+      ghTouch();
+    });
+    ghTouch();
+  }
+
+  /* ------------------------------------------------------------------ *
+   * voice memo — SpeechRecognition writes while you talk, and the
+   * optional free Gemini key tidies it into a title and a memo.
+   * ------------------------------------------------------------------ */
+
+  var voiceTouched = false;
+  var lastTranscript = '';
+
+  function srSupported() {
+    return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  }
+
+  function setMic(on) {
+    var b = $('vMic');
+    if (!b) return;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute('aria-label', on ? '녹음 멈추기' : '녹음 시작');
+  }
+
+  function setVoiceState(msg) {
+    var el = $('vState');
+    if (el) el.textContent = msg;
+  }
+
+  function openVoice() {
+    stopRec(true);
+    voiceFinal = '';
+    voiceInterim = '';
+    voiceTouched = false;
+    lastTranscript = '';
+    $('vText').value = '';
+    $('vErr').hidden = true;
+    $('vSave').disabled = false;
+    $('vSave').textContent = '메모에 저장';
+    $('vHint').innerHTML = geminiKey
+      ? 'Gemini 키로 제목과 문장을 다듬어 저장해요.'
+      : 'AI 정리용 Gemini 키는 <button type="button" class="linkish" data-key-link="1">설정</button>에서 넣을 수 있어요. 키가 없으면 받아쓴 내용을 정리해 그대로 저장해요.';
+    setVoiceState(srSupported() ? '버튼을 누르고 말해 주세요' : '이 브라우저는 받아쓰기를 지원하지 않아요 · 아래에 직접 입력해 주세요');
+    setMic(false);
+    openSheet('voiceSheet');
+  }
+
+  function paintTranscript() {
+    var t = (voiceFinal + (voiceInterim ? ' ' + voiceInterim : '')).replace(/\s+/g, ' ').trim();
+    lastTranscript = t;
+    if (!voiceTouched) $('vText').value = t;
+  }
+
+  function stopRec(quiet) {
+    if (recog) {
+      try { recog.onend = null; } catch (e) {}
+      try { recog.onresult = null; } catch (e) {}
+      try { recog.onerror = null; } catch (e) {}
+      try { recog.stop(); } catch (e) {}
+      try { recog.abort(); } catch (e) {}
+    }
+    recog = null;
+    recOn = false;
+    setMic(false);
+    paintTranscript();
+    if (!quiet) setVoiceState('멈췄어요 · 다시 눌러 이어서 말할 수 있어요');
+  }
+
+  function startRec() {
+    if (voiceBusy) return;
+    if (!srSupported()) {
+      setVoiceState('마이크를 쓸 수 없어요 · 아래에 직접 입력해 주세요');
+      try { $('vText').focus(); } catch (e) {}
+      return;
+    }
+    var Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
+    try { recog = new Ctor(); } catch (e) { recog = null; }
+    if (!recog) {
+      setVoiceState('마이크를 쓸 수 없어요 · 아래에 직접 입력해 주세요');
+      return;
+    }
+    recog.lang = 'ko-KR';
+    recog.continuous = true;
+    recog.interimResults = true;
+    recog.onstart = function () {
+      recOn = true;
+      setMic(true);
+      setVoiceState('듣고 있어요 · 다 말하면 버튼을 다시 눌러 주세요');
+    };
+    recog.onresult = function (e) {
+      var interim = '';
+      for (var i = e.resultIndex; i < e.results.length; i++) {
+        var r = e.results[i];
+        var txt = r[0] && r[0].transcript ? r[0].transcript : '';
+        if (r.isFinal) voiceFinal = (voiceFinal ? voiceFinal + ' ' : '') + txt.trim();
+        else interim += txt;
+      }
+      voiceInterim = interim;
+      paintTranscript();
+    };
+    recog.onerror = function (e) {
+      var code = e && e.error ? String(e.error) : '';
+      stopRec(true);
+      if (code === 'not-allowed' || code === 'service-not-allowed') setVoiceState('마이크 권한이 꺼져 있어요 · 아래에 직접 입력해 주세요');
+      else if (code === 'no-speech') setVoiceState('소리가 들리지 않았어요 · 다시 눌러 말해 주세요');
+      else setVoiceState('받아쓰기를 멈췄어요 · 아래에 직접 입력해도 돼요');
+    };
+    recog.onend = function () {
+      if (!recog) return;
+      recog = null;
+      recOn = false;
+      setMic(false);
+      paintTranscript();
+      if (voiceFinal) setVoiceState('다 말했으면 아래 메모에 저장을 눌러 주세요');
+    };
+    try { recog.start(); } catch (e) {
+      recog = null;
+      setVoiceState('마이크를 열지 못했어요 · 아래에 직접 입력해 주세요');
+    }
+  }
+
+  function tidyText(t) {
+    return String(t || '')
+      .split(/\n+/)
+      .map(function (s) { return s.replace(/\s+/g, ' ').trim(); })
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 8000);
+  }
+
+  function parseGeminiJson(txt) {
+    var s = String(txt || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    var obj = null;
+    try { obj = JSON.parse(s); } catch (e) {
+      var m = s.match(/\{[\s\S]*\}/);
+      if (m) { try { obj = JSON.parse(m[0]); } catch (e2) { obj = null; } }
+    }
+    if (!obj || (!obj.title && !obj.memo)) throw new Error('정리 결과를 읽지 못했어요');
+    return { title: String(obj.title || '').trim(), memo: String(obj.memo || '').trim() };
+  }
+
+  function geminiRefine(text) {
+    var models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
+    var prompt = '다음은 사용자가 마이크로 말한 메모를 받아쓴 글이다. 내용을 한국어로 다듬어 JSON 하나만 출력해라. ' +
+      '형식: {"title": "20자 이내 제목", "memo": "3~6줄로 정리한 메모"}. ' +
+      '원문에 없는 내용은 더하지 말고, 맞춤법과 중복만 고쳐라.\n\n원문:\n' + text;
+
+    function attempt(i) {
+      if (i >= models.length) return Promise.reject(new Error('모델 응답 없음'));
+      var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + models[i] +
+        ':generateContent?key=' + encodeURIComponent(geminiKey);
+      var body = {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.3, maxOutputTokens: 512, responseMimeType: 'application/json' }
+      };
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      }).then(function (res) {
+        if (res.status === 404 || res.status === 400) return attempt(i + 1);
+        if (!res.ok) {
+          return res.text().then(function (t) {
+            var msg = '';
+            try { msg = (JSON.parse(t).error || {}).message || ''; } catch (e) {}
+            if (res.status === 429) throw new Error('무료 사용량이 잠시 넘었어요');
+            if (res.status === 401 || res.status === 403) throw new Error('키가 올바르지 않거나 권한이 없어요');
+            throw new Error(msg || ('Gemini 응답 오류 (' + res.status + ')'));
+          });
+        }
+        return res.json().then(function (j) {
+          var cand = (j.candidates || [])[0] || {};
+          var parts = (cand.content || {}).parts || [];
+          var txt = (parts[0] || {}).text || '';
+          return parseGeminiJson(txt);
+        });
+      });
+    }
+    return attempt(0);
+  }
+
+  function finishVoice(text, ai) {
+    var title = ai && ai.title ? String(ai.title) : memoTitle(text);
+    var body = ai && ai.memo ? String(ai.memo) : tidyText(text);
+    var m = normalizeMemo({
+      id: memoUid(), title: title, text: body, source: ai ? 'voice-ai' : 'voice',
+      createdAt: new Date().toISOString()
+    });
+    if (!m) return;
+    memos.push(m);
+    persistMemo(m);
+    unmarkMemoDeleted(m.id);
+    closeSheet('voiceSheet');
+    render();
+    ghTouch();
+    toast(ai ? 'AI가 정리한 음성 메모를 저장했어요' : '음성 메모를 저장했어요', '메모 보기', function () { setView('memo'); });
+  }
+
+  function saveVoice() {
+    if (voiceBusy) return;
+    var text = $('vText').value.trim();
+    if (!text) {
+      $('vErr').hidden = false;
+      $('vErr').textContent = '말한 내용이나 직접 적은 내용이 있어야 저장할 수 있어요.';
+      return;
+    }
+    $('vErr').hidden = true;
+    stopRec(true);
+    if (!geminiKey) {
+      finishVoice(text, null);
+      return;
+    }
+    voiceBusy = true;
+    $('vSave').disabled = true;
+    $('vSave').textContent = 'AI가 정리하는 중…';
+    geminiRefine(text).then(function (out) {
+      finishVoice(text, out);
+    }).catch(function (err) {
+      $('vErr').hidden = false;
+      $('vErr').textContent = 'AI 정리를 건너뛰고 받아쓴 내용을 그대로 저장했어요. (' + ((err && err.message) ? err.message : '응답 오류') + ')';
+      finishVoice(text, null);
+    }).then(function () {
+      voiceBusy = false;
+      $('vSave').disabled = false;
+      $('vSave').textContent = '메모에 저장';
+    });
   }
 
   /* ------------------------------------------------------------------ *
@@ -1368,8 +1971,9 @@
 
   function exportJson() {
     var payload = {
-      app: 'yeji-archive', version: 3, exportedAt: new Date().toISOString(),
-      items: items, tags: tags, tagsAt: tagsAt
+      app: 'yeji-archive', version: 5, exportedAt: new Date().toISOString(),
+      items: items, tags: tags, tagsAt: tagsAt,
+      memos: memos, deletedMemoIds: memoDeleted
     };
     var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     var a = document.createElement('a');
@@ -1424,7 +2028,36 @@
       render();
       toast(added + '개 추가 · ' + updated + '개 갱신했어요');
       ghTouch();
+      if (!Array.isArray(data) && Array.isArray(data.memos)) importMemos(data.memos);
     }).catch(function () { toast('백업 파일을 읽을 수 없어요'); });
+  }
+
+  function importMemos(arr) {
+    var added = 0, updated = 0;
+    var now = new Date().toISOString();
+    arr.forEach(function (raw) {
+      var m = normalizeMemo(raw);
+      if (!m) return;
+      var ex = memoById(m.id);
+      if (ex) {
+        ex.title = m.title;
+        ex.text = m.text || ex.text;
+        ex.source = m.source;
+        ex.updatedAt = now;
+        unmarkMemoDeleted(ex.id);
+        persistMemo(ex);
+        updated++;
+      } else {
+        m.updatedAt = now;
+        unmarkMemoDeleted(m.id);
+        memos.push(m);
+        persistMemo(m);
+        added++;
+      }
+    });
+    if (added || updated) toast('메모 ' + added + '개 추가 · ' + updated + '개 갱신');
+    render();
+    ghTouch();
   }
 
   /* ------------------------------------------------------------------ *
@@ -1471,6 +2104,30 @@
     writeDeleted();
   }
 
+  function readMemoDeleted() {
+    try {
+      var raw = localStorage.getItem(GH_LS_MDEL);
+      var obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+    } catch (e) { return {}; }
+  }
+
+  function writeMemoDeleted() {
+    try { localStorage.setItem(GH_LS_MDEL, JSON.stringify(memoDeleted)); } catch (e) {}
+  }
+
+  function markMemoDeleted(id, ts) {
+    var t = ts || new Date().toISOString();
+    if (!memoDeleted[id] || memoDeleted[id] < t) memoDeleted[id] = t;
+    writeMemoDeleted();
+  }
+
+  function unmarkMemoDeleted(id) {
+    if (!memoDeleted[id]) return;
+    delete memoDeleted[id];
+    writeMemoDeleted();
+  }
+
   function loadSyncSettings() {
     try { ghToken = String(localStorage.getItem(GH_LS_TOKEN) || '').trim(); } catch (e) { ghToken = ''; }
     try {
@@ -1478,6 +2135,7 @@
       ghRepo = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(r) ? r : ghRepo;
     } catch (e) {}
     deleted = readDeleted();
+    memoDeleted = readMemoDeleted();
     if (ghToken) ghState = 'ok';
   }
 
@@ -1539,30 +2197,30 @@
       if (Object.prototype.hasOwnProperty.call(del, k)) delSig.push(k + '@' + del[k]);
     }
     delSig.sort();
+    var memoSig = [];
+    var mlist = (state && state.memos) || [];
+    for (var j = 0; j < mlist.length; j++) memoSig.push(mlist[j].id + '@' + stampOfMemo(mlist[j]));
+    memoSig.sort();
+    var mDel = (state && state.memoDeleted) || {};
+    var mDelSig = [];
+    for (var mk in mDel) {
+      if (Object.prototype.hasOwnProperty.call(mDel, mk)) mDelSig.push(mk + '@' + mDel[mk]);
+    }
+    mDelSig.sort();
     var tSig = ((state && Array.isArray(state.tags)) ? state.tags : []).join('~') + '@' + ((state && state.tagsAt) || '');
-    return itemsSig.join(',') + '|' + delSig.join(',') + '|t:' + tSig;
+    return itemsSig.join(',') + '|' + delSig.join(',') + '|t:' + tSig +
+      '|m:' + memoSig.join(',') + '|md:' + mDelSig.join(',');
   }
 
-  function mergeState(localItems, localDel, remote) {
+  /* the same rules for both stores: newest record wins, tombstones stop a
+     delete from coming back on the other device */
+  function mergeRecords(localList, remoteList, del, stamp) {
+    stamp = stamp || stampOf;
     var localMap = {};
     var remoteMap = {};
     var i, id;
-
-    for (i = 0; i < localItems.length; i++) localMap[localItems[i].id] = localItems[i];
-    var rItems = (remote && remote.items) || [];
-    for (i = 0; i < rItems.length; i++) remoteMap[rItems[i].id] = rItems[i];
-
-    var del = {};
-    function take(src) {
-      if (!src || typeof src !== 'object') return;
-      for (var k in src) {
-        if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
-        var v = String(src[k] || '');
-        if (!del[k] || v > del[k]) del[k] = v;
-      }
-    }
-    take(localDel);
-    take(remote && remote.deleted);
+    for (i = 0; i < localList.length; i++) localMap[localList[i].id] = localList[i];
+    for (i = 0; i < remoteList.length; i++) remoteMap[remoteList[i].id] = remoteList[i];
 
     var ids = {};
     for (id in localMap) ids[id] = 1;
@@ -1573,15 +2231,38 @@
       var L = localMap[id];
       var R = remoteMap[id];
       var pick = null;
-      if (L && R) pick = stampOf(R) > stampOf(L) ? R : L;
+      if (L && R) pick = stamp(R) > stamp(L) ? R : L;
       else pick = L || R || null;
       var t = del[id];
       if (pick && t) {
-        if (stampOf(pick) > t) delete del[id];
+        if (stamp(pick) > t) delete del[id];
         else pick = null;
       }
       if (pick) out.push(pick);
     }
+    return out;
+  }
+
+  function collectTombstones(dest, src) {
+    if (!src || typeof src !== 'object') return;
+    for (var k in src) {
+      if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+      var v = String(src[k] || '');
+      if (!dest[k] || v > dest[k]) dest[k] = v;
+    }
+  }
+
+  function mergeState(localItems, localDel, remote) {
+    var del = {};
+    collectTombstones(del, localDel);
+    collectTombstones(del, remote && remote.deleted);
+
+    var out = mergeRecords(localItems, (remote && remote.items) || [], del, stampOf);
+
+    var mDel = {};
+    collectTombstones(mDel, memoDeleted);
+    collectTombstones(mDel, remote && (remote.memoDeleted || remote.deletedMemoIds));
+    var outMemos = mergeRecords(memos, (remote && remote.memos) || [], mDel, stampOfMemo);
 
     /* the tag list is one value, not a set of records: the later edit wins.
        A file from before this field existed simply keeps the local list. */
@@ -1594,7 +2275,7 @@
         outTagsAt = remote.tagsAt ? String(remote.tagsAt) : null;
       }
     }
-    return { items: out, deleted: del, tags: outTags, tagsAt: outTagsAt };
+    return { items: out, deleted: del, tags: outTags, tagsAt: outTagsAt, memos: outMemos, memoDeleted: mDel };
   }
 
   function cleanItem(it) {
@@ -1628,20 +2309,33 @@
     return out;
   }
 
+  function cleanMemo(m) {
+    return {
+      id: m.id,
+      title: m.title || '',
+      text: m.text || '',
+      source: m.source || 'manual',
+      createdAt: m.createdAt || null,
+      updatedAt: stampOfMemo(m) || null
+    };
+  }
+
   function buildPayload(state) {
     return {
       app: 'yeji-archive',
-      schema: 4,
+      schema: 5,
       updatedAt: new Date().toISOString(),
       items: ((state && state.items) || []).map(cleanItem),
       deleted: pruneTombstones((state && state.deleted) || {}),
       tags: ((state && Array.isArray(state.tags)) ? state.tags : tags).slice(0, TAG_MAX),
-      tagsAt: (state && state.tagsAt) || tagsAt || null
+      tagsAt: (state && state.tagsAt) || tagsAt || null,
+      memos: ((state && state.memos) || []).map(cleanMemo),
+      deletedMemoIds: pruneTombstones((state && state.memoDeleted) || {})
     };
   }
 
   function applyMerged(merged) {
-    var before = stateSig({ items: items, deleted: deleted, tags: tags, tagsAt: tagsAt });
+    var before = stateSig({ items: items, deleted: deleted, tags: tags, tagsAt: tagsAt, memos: memos, memoDeleted: memoDeleted });
     var after = stateSig(merged);
     if (before === after) return false;
 
@@ -1651,9 +2345,18 @@
     var keep = {};
     next.forEach(function (it) { keep[it.id] = 1; });
 
+    var prevMemos = {};
+    memos.forEach(function (m) { prevMemos[m.id] = m; });
+    var nextMemos = merged.memos || memos.slice();
+    var keepMemos = {};
+    nextMemos.forEach(function (m) { keepMemos[m.id] = 1; });
+
     items = next;
     deleted = merged.deleted || {};
     writeDeleted();
+    memos = nextMemos;
+    memoDeleted = merged.memoDeleted || {};
+    writeMemoDeleted();
     if (Array.isArray(merged.tags)) {
       tags = sanitizeTagList(merged.tags);
       tagsAt = merged.tagsAt || tagsAt;
@@ -1666,8 +2369,14 @@
         if (!old || stampOf(old) !== stampOf(it)) idbPut(it);
       });
       Object.keys(prev).forEach(function (id) { if (!keep[id]) idbDel(id); });
+      nextMemos.forEach(function (m) {
+        var old = prevMemos[m.id];
+        if (!old || stampOfMemo(old) !== stampOfMemo(m)) idbPut(m, MEMO_STORE);
+      });
+      Object.keys(prevMemos).forEach(function (id) { if (!keepMemos[id]) idbDel(id, MEMO_STORE); });
     } else {
       lsSet(items);
+      lsSetMemos();
     }
     if (currentSheet === 'detailSheet') paintDetail();
     return true;
@@ -1701,7 +2410,10 @@
       deleted: del,
       updatedAt: data.updatedAt || null,
       tags: (!Array.isArray(data) && Array.isArray(data.tags)) ? sanitizeTagList(data.tags) : null,
-      tagsAt: (!Array.isArray(data) && data.tagsAt) ? String(data.tagsAt) : null
+      tagsAt: (!Array.isArray(data) && data.tagsAt) ? String(data.tagsAt) : null,
+      memos: (!Array.isArray(data) && Array.isArray(data.memos)) ? data.memos.map(normalizeMemo).filter(Boolean) : null,
+      memoDeleted: (!Array.isArray(data) && (data.deletedMemoIds || data.deletedMemos) && typeof (data.deletedMemoIds || data.deletedMemos) === 'object')
+        ? (data.deletedMemoIds || data.deletedMemos) : null
     };
   }
 
@@ -1776,7 +2488,9 @@
           items: remote.items || [],
           deleted: remote.deleted || {},
           tags: remote.tags || [],
-          tagsAt: remote.tagsAt || null
+          tagsAt: remote.tagsAt || null,
+          memos: remote.memos || [],
+          memoDeleted: remote.memoDeleted || {}
         });
         var mergedSig = stateSig(merged);
         if (!remote.exists || mergedSig !== remoteSig) return ghPutRemote(merged, 0);
@@ -1850,6 +2564,7 @@
     if (foot) foot.textContent = ghToken ? '이 기기와 GitHub 비공개 저장소에 함께 저장됩니다' : '모든 기록은 이 기기에만 저장됩니다';
 
     refreshSyncSheet();
+    refreshSetRows();
   }
 
   function refreshSyncSheet() {
@@ -1875,7 +2590,6 @@
   }
 
   function openSyncSheet() {
-    closeMenu();
     $('ghToken').value = '';
     $('ghRepo').value = ghRepo;
     $('ghToken').placeholder = ghToken ? '저장된 토큰 사용 중 · 바꾸려면 새로 입력' : 'ghp_… 또는 github_pat_…';
@@ -2018,12 +2732,11 @@
    * ------------------------------------------------------------------ */
 
   function toggleSearch(force) {
-    var row = $('searchRow');
-    var show = typeof force === 'boolean' ? force : row.hidden;
-    row.hidden = !show;
-    $('searchBtn').setAttribute('aria-pressed', show ? 'true' : 'false');
+    var show = typeof force === 'boolean' ? force : !searchOpen;
+    searchOpen = show;
     if (show) {
-      $('searchInput').focus();
+      render();
+      setTimeout(function () { try { $('searchInput').focus({ preventScroll: true }); } catch (e) {} }, 60);
     } else {
       $('searchInput').value = '';
       q = '';
@@ -2070,35 +2783,49 @@
    * ------------------------------------------------------------------ */
 
   function bind() {
-    $('tabInbox').addEventListener('click', function () { tab = 'inbox'; render(); });
-    $('tabDone').addEventListener('click', function () { tab = 'done'; render(); });
+    /* bottom tab bar */
+    $('navbar').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-view]');
+      if (!b) return;
+      setView(b.getAttribute('data-view'));
+    });
+    $('backBtn').addEventListener('click', function () { setView('profile'); });
 
-    $('fab').addEventListener('click', quickAdd);
+    /* the two floating buttons on home */
+    $('addFab').addEventListener('click', quickAdd);
+    $('addBtn').addEventListener('click', quickAdd);
+    $('aiBtn').addEventListener('click', openVoice);
 
     $('searchBtn').addEventListener('click', function () { toggleSearch(); });
     $('searchInput').addEventListener('input', function () {
       q = this.value.trim().toLowerCase();
+      searchOpen = true;
       render();
     });
 
-    $('menuBtn').addEventListener('click', function (e) {
-      e.stopPropagation();
-      if ($('menu').hidden) openMenu(); else closeMenu();
+    $('feedRow').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-feed]');
+      if (!b) return;
+      feed = b.getAttribute('data-feed') || 'all';
+      render();
     });
 
-    $('menu').addEventListener('click', function (e) {
-      var b = e.target.closest('button[data-act]');
+    /* settings */
+    $('settingsBtn').addEventListener('click', openSettings);
+    $('settingsSheet').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-set]');
       if (!b) return;
-      closeMenu();
-      var act = b.getAttribute('data-act');
-      if (act === 'export') exportJson();
-      if (act === 'import') $('importFile').click();
-      if (act === 'install') doInstall();
-      if (act === 'about') openSheet('infoSheet');
-      if (act === 'sync') openSyncSheet();
+      var act = b.getAttribute('data-set');
+      if (act === 'sync') { closeSheet('settingsSheet'); openSyncSheet(); }
+      if (act === 'gemini') { closeSheet('settingsSheet'); openGeminiSheet(); }
+      if (act === 'export') { closeSheet('settingsSheet'); exportJson(); }
+      if (act === 'import') { closeSheet('settingsSheet'); $('importFile').click(); }
+      if (act === 'install') { closeSheet('settingsSheet'); doInstall(); }
+      if (act === 'about') { closeSheet('settingsSheet'); openSheet('infoSheet'); }
       if (act === 'clearDone') {
         var n = counts().done;
         if (!n) { toast('완료 폴더가 비어 있어요'); return; }
+        closeSheet('settingsSheet');
         confirmSheet('완료 폴더를 비울까요?', '완료한 ' + n + '개 항목이 모두 삭제됩니다. 대기 중 항목은 그대로 남습니다.', '비우기', function () {
           var kept = items.filter(function (it) { return it.status !== 'done'; });
           var gone = items.filter(function (it) { return it.status === 'done'; });
@@ -2113,6 +2840,72 @@
       }
     });
 
+    /* gemini key */
+    $('gSave').addEventListener('click', function () {
+      var v = String($('gKey').value || '').trim();
+      if (geminiKey && !v) { setGMsg('이미 저장된 키를 쓰고 있어요. 바꾸려면 새 키를 넣어 주세요.'); return; }
+      if (v && v.length < 20) { setGMsg('키가 짧아 보여요. AI Studio에서 받은 키를 그대로 붙여넣어 주세요.'); return; }
+      saveGemini(v || geminiKey);
+      $('gKey').value = '';
+      $('gKey').placeholder = geminiKey ? '저장된 키 사용 중 · 바꾸려면 새로 입력' : 'AIza…';
+      setGMsg(geminiKey ? '저장했어요 · 음성 메모를 AI가 정리합니다' : '키를 지웠어요 · 받아쓴 그대로 저장합니다');
+      refreshSetRows();
+    });
+    $('gClear').addEventListener('click', function () {
+      saveGemini('');
+      $('gKey').value = '';
+      $('gKey').placeholder = 'AIza…';
+      setGMsg('키를 지웠어요 · 받아쓴 그대로 저장합니다');
+      refreshSetRows();
+    });
+
+    /* memos */
+    $('memoNewBtn').addEventListener('click', function () { openMemo(null); });
+    $('mSave').addEventListener('click', saveMemo);
+    $('mDel').addEventListener('click', function () {
+      var id = editingMemo;
+      if (!id) return;
+      closeSheet('memoSheet');
+      editingMemo = null;
+      removeMemo(id);
+    });
+    $('memoList').addEventListener('click', function (e) {
+      var card = e.target.closest('.memo-card');
+      if (!card) return;
+      openMemo(card.getAttribute('data-memo'));
+    });
+    $('memoList').addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      var card = e.target.closest('.memo-card');
+      if (!card) return;
+      e.preventDefault();
+      openMemo(card.getAttribute('data-memo'));
+    });
+
+    /* profile folders */
+    $('pFolders').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-fol]');
+      if (!b) return;
+      var kind = b.getAttribute('data-fol');
+      if (kind === 'memo') { setView('memo'); return; }
+      if (kind === 'untagged') { openFolder({ type: 'untagged' }); return; }
+      openFolder({ type: 'tag', tag: b.getAttribute('data-tag') || '' });
+    });
+
+    /* voice memo */
+    $('vMic').addEventListener('click', function () {
+      if (recOn) stopRec(false);
+      else startRec();
+    });
+    $('vSave').addEventListener('click', saveVoice);
+    $('vText').addEventListener('input', function () { voiceTouched = true; });
+    $('voiceSheet').addEventListener('click', function (e) {
+      var l = e.target.closest('[data-key-link]');
+      if (!l) return;
+      closeSheet('voiceSheet');
+      openGeminiSheet();
+    });
+
     $('importFile').addEventListener('change', function () {
       importJson(this.files && this.files[0]);
       this.value = '';
@@ -2125,7 +2918,7 @@
       render();
     });
 
-    $('list').addEventListener('click', function (e) {
+    document.addEventListener('click', function (e) {
       var card = e.target.closest('.card');
       if (!card) return;
       var id = card.getAttribute('data-id');
@@ -2139,7 +2932,7 @@
 
     /* a preview image that fails gets one more try through the image proxy,
        then a clean platform card instead of a broken icon */
-    $('list').addEventListener('error', function (e) {
+    document.addEventListener('error', function (e) {
       var img = e.target;
       if (!img || img.tagName !== 'IMG') return;
       if (img.src.indexOf('/maxresdefault.jpg') > -1) {
@@ -2293,7 +3086,6 @@
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
         if (currentSheet) closeSheet();
-        closeMenu();
       }
     });
 
@@ -2371,34 +3163,38 @@
 
   function boot() {
     loadTags();
+    loadGemini();
     loadSyncSettings();
     bind();
     openDB().then(function (handle) {
       db = handle;
       idbOk = !!db;
-      return idbAll();
-    }).then(function (list) {
+      return Promise.all([idbAll(STORE), idbAll(MEMO_STORE)]);
+    }).then(function (lists) {
+      var list = lists && lists[0];
+      var mlist = lists && lists[1];
       if (Array.isArray(list)) {
         items = list.map(normalizeItem).filter(Boolean);
       } else {
         idbOk = false;
         items = lsAll().map(normalizeItem).filter(Boolean);
       }
-      render();
-      flushSyncUI();
-      handleShare();
-      warmPreviews();
-      registerSW();
-      if (ghToken) ghSync();
+      memos = (Array.isArray(mlist) && idbOk ? mlist : lsMemos()).map(normalizeMemo).filter(Boolean);
+      afterBoot();
     }).catch(function () {
       items = lsAll().map(normalizeItem).filter(Boolean);
-      render();
-      flushSyncUI();
-      handleShare();
-      warmPreviews();
-      registerSW();
-      if (ghToken) ghSync();
+      memos = lsMemos().map(normalizeMemo).filter(Boolean);
+      afterBoot();
     });
+  }
+
+  function afterBoot() {
+    render();
+    flushSyncUI();
+    handleShare();
+    warmPreviews();
+    registerSW();
+    if (ghToken) ghSync();
   }
 
   /* fill in previews that never finished, plus older entries without one */
@@ -2436,7 +3232,8 @@
     state: function () {
       return {
         token: !!ghToken, repo: ghRepo, sha: ghSha, status: ghState, error: ghError,
-        last: ghLastSync, items: items, deleted: deleted
+        last: ghLastSync, items: items, deleted: deleted,
+        memos: memos, memoDeleted: memoDeleted, view: view
       };
     },
     setToken: function (token, repo) {
@@ -2455,7 +3252,23 @@
     restoreTags: restoreDefaultTags,
     editTags: function (on) { tagEdit = !!on; paintDetail(); },
     payload: function () {
-      return buildPayload({ items: items, deleted: deleted, tags: tags, tagsAt: tagsAt });
-    }
+      return buildPayload({
+        items: items, deleted: deleted, tags: tags, tagsAt: tagsAt,
+        memos: memos, memoDeleted: memoDeleted
+      });
+    },
+    go: function (name) { setView(name); },
+    folder: function (key) { openFolder(key); },
+    voice: openVoice,
+    memos: function () { return memos.map(function (m) { return { id: m.id, title: m.title, text: m.text, source: m.source }; }); },
+    addMemo: function (title, text) {
+      var m = normalizeMemo({ id: memoUid(), title: title, text: text, source: 'manual', createdAt: new Date().toISOString() });
+      if (!m) return null;
+      memos.push(m);
+      persistMemo(m);
+      render();
+      return m;
+    },
+    setGemini: function (k) { saveGemini(k); refreshSetRows(); return !!geminiKey; }
   };
 })();

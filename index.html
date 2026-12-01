@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>Archive</title>
-<meta name="description" content="링크를 담아 두고, 미리보기로 확인하고, 태그로 분류하는 미니멀 인박스">
+<meta name="description" content="링크를 담아 두고, 미리보기로 확인하고, 태그로 분류하고, 말로 메모하는 미니멀 아카이브">
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#FFFFFF">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -14,7 +14,7 @@
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="./assets/favicon.png">
-<link rel="stylesheet" href="./assets/css/style.css?v=15">
+<link rel="stylesheet" href="./assets/css/style.css?v=16">
 <script>
   window.__errs = [];
   addEventListener('error', function (e) { window.__errs.push(String((e && e.message) || e)); });
@@ -25,51 +25,140 @@
 
 <header class="head">
   <div class="head-in head-row">
+    <button class="icon-btn back-btn" id="backBtn" type="button" aria-label="뒤로" hidden>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M14.5 5L8 12l6.5 7"/></svg>
+    </button>
     <div class="brand-wrap">
-      <h1 class="brand">Archive</h1>
+      <h1 class="brand" id="headTitle">Archive</h1>
       <button class="sync-pill" id="syncPill" type="button" aria-label="GitHub 동기화 상태">
         <span class="dot" aria-hidden="true"></span><span id="syncText">로컬 전용</span>
       </button>
     </div>
-    <div class="head-actions">
-      <button class="icon-btn" id="searchBtn" aria-label="검색" aria-pressed="false">
+    <div class="head-actions" id="headHomeActions">
+      <button class="icon-btn" id="searchBtn" type="button" aria-label="검색" aria-pressed="false">
         <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><circle cx="11" cy="11" r="6.4"/><path d="M16.2 16.2L20.5 20.5"/></svg>
       </button>
-      <button class="icon-btn" id="menuBtn" aria-label="더보기" aria-haspopup="true" aria-expanded="false">
-        <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><circle cx="5.5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="18.5" cy="12" r="1.5"/></svg>
+      <button class="icon-btn" id="addBtn" type="button" aria-label="복사한 링크 담기">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button class="icon-btn" id="settingsBtn" type="button" aria-label="설정">
+        <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </div>
+    <div class="head-actions" id="headSubActions" hidden>
+      <button class="btn btn-line btn-sm" id="memoNewBtn" type="button">
+        <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>새 메모
       </button>
     </div>
   </div>
 
-  <div class="head-in">
-    <div class="seg" role="tablist" aria-label="폴더">
-      <button class="tab is-on" id="tabInbox" role="tab" aria-selected="true" data-tab="inbox">대기 중 <span class="n" id="nInbox">0</span></button>
-      <button class="tab" id="tabDone" role="tab" aria-selected="false" data-tab="done">완료 <span class="n" id="nDone">0</span></button>
-    </div>
+  <div class="head-in sub-meta" id="subMeta" hidden>
+    <p id="subMetaText"></p>
+  </div>
+
+  <div class="head-in search-row" id="searchRow" hidden>
+    <input id="searchInput" type="search" placeholder="제목 · 메모 · 태그 검색" aria-label="검색" autocomplete="off" spellcheck="false">
   </div>
 
   <div class="head-in filters" id="filterRow" hidden>
     <div class="chips row" id="filterChips" role="group" aria-label="태그 필터"></div>
   </div>
 
-  <div class="head-in search-row" id="searchRow" hidden>
-    <input id="searchInput" type="search" placeholder="제목 · 메모 · 태그 검색" aria-label="검색" autocomplete="off" spellcheck="false">
+  <div class="head-in filters" id="feedRow" hidden>
+    <div class="seg seg-sm" role="tablist" aria-label="폴더">
+      <button class="tab is-on" id="feedAll" role="tab" aria-selected="true" data-feed="all">모두 <span class="n" id="nAll">0</span></button>
+      <button class="tab" id="feedInbox" role="tab" aria-selected="false" data-feed="inbox">대기 중 <span class="n" id="nInbox">0</span></button>
+      <button class="tab" id="feedDone" role="tab" aria-selected="false" data-feed="done">완료 <span class="n" id="nDone">0</span></button>
+    </div>
   </div>
 </header>
 
-<main class="in main">
-  <section class="list" id="list" aria-live="polite"></section>
-  <div class="empty" id="empty" hidden>
-    <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="M4 13.5V19h16v-5.5M4 13.5l2-8h12l2 8M4 13.5h5l1 2h4l1-2h5"/></svg>
-    <h2 id="emptyTitle">인박스가 비어 있어요</h2>
-    <p id="emptyText">인스타·유튜브에서 링크를 복사한 뒤<br>아래 + 버튼을 누르면 바로 담깁니다.</p>
-  </div>
-  <p class="foot" id="foot" hidden>모든 기록은 이 기기에만 저장됩니다</p>
+<main class="main">
+
+  <section class="view" id="viewHome">
+    <div class="list in" id="listHome" aria-live="polite"></div>
+    <div class="empty in" id="emptyHome" hidden>
+      <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="M4 13.5V19h16v-5.5M4 13.5l2-8h12l2 8M4 13.5h5l1 2h4l1-2h5"/></svg>
+      <h2 id="emptyHomeTitle">아직 담긴 게 없어요</h2>
+      <p id="emptyHomeText">인스타·유튜브에서 링크를 복사한 뒤<br>위의 + 를 누르면 바로 담깁니다.</p>
+    </div>
+    <p class="foot in" id="foot" hidden>모든 기록은 이 기기에만 저장됩니다</p>
+  </section>
+
+  <section class="view" id="viewInbox" hidden>
+    <div class="list in" id="listInbox" aria-live="polite"></div>
+    <div class="empty in" id="emptyInbox" hidden>
+      <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><rect x="3" y="3" width="12" height="12" rx="3"/><path d="M9.2 6.4l4 2.6-4 2.6z"/><path d="M19 8.6V17a2 2 0 0 1-2 2H8.6"/></svg>
+      <h2>미분류가 없어요</h2>
+      <p>담은 링크에 아직 태그를 붙이지 않았을 때<br>여기 모입니다. 카드를 눌러 태그를 고르면 정리돼요.</p>
+    </div>
+  </section>
+
+  <section class="view" id="viewMemo" hidden>
+    <div class="memo-list in" id="memoList" aria-live="polite"></div>
+    <div class="empty in" id="emptyMemo" hidden>
+      <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><rect x="4" y="4" width="5" height="5" rx="1.4"/><path d="M12 6.5h8M4 15h5M12 15h8M4 19.5h5M12 19.5h8"/></svg>
+      <h2>메모가 없어요</h2>
+      <p>오른쪽 위 <b>새 메모</b>로 직접 쓰거나,<br>홈 오른쪽 아래 마이크로 말해 두세요.</p>
+    </div>
+  </section>
+
+  <section class="view" id="viewProfile" hidden>
+    <div class="prof in">
+      <div class="prof-stats">
+        <div class="prof-stat">
+          <span class="prof-n" id="pItems">0</span>
+          <span class="prof-lab">저장한 페이지</span>
+        </div>
+        <div class="prof-stat">
+          <span class="prof-n" id="pMemos">0</span>
+          <span class="prof-lab">메모</span>
+        </div>
+      </div>
+      <p class="prof-sub" id="pSub"></p>
+
+      <p class="sect-lab">폴더</p>
+      <div class="folders" id="pFolders" role="list"></div>
+    </div>
+  </section>
+
+  <section class="view" id="viewFolder" hidden>
+    <div class="list in" id="listFolder" aria-live="polite"></div>
+    <div class="empty in" id="emptyFolder" hidden>
+      <h2>이 폴더가 비어 있어요</h2>
+      <p>카드를 눌러 태그를 고르면 여기에 모입니다.</p>
+    </div>
+  </section>
+
 </main>
 
-<button class="fab" id="fab" aria-label="복사한 링크 담기">
-  <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-</button>
+<div class="floaters" id="floaters">
+  <button class="fab fab-add" id="addFab" type="button" aria-label="복사한 링크 담기">
+    <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <button class="fab fab-ai" id="aiBtn" type="button" aria-label="AI 음성 메모">
+    <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><rect x="9" y="3.2" width="6" height="10.4" rx="3"/><path d="M6 11.2a6 6 0 0 0 12 0M12 17.2V21"/></svg>
+  </button>
+</div>
+
+<nav class="navbar" id="navbar" aria-label="화면 이동">
+  <button class="nav-btn is-on" type="button" data-view="home" id="navHome" aria-label="홈" aria-current="page">
+    <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><path d="M3.6 10.6L12 3.8l8.4 6.8V19a1.4 1.4 0 0 1-1.4 1.4h-4.4v-5.2h-5.2v5.2H5a1.4 1.4 0 0 1-1.4-1.4z"/></svg>
+    <span class="sr">홈</span>
+  </button>
+  <button class="nav-btn" type="button" data-view="inbox" id="navInbox" aria-label="동영상 · 미분류">
+    <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><rect x="3.2" y="3.2" width="12.6" height="12.6" rx="3.2"/><path d="M9.4 6.7l4 2.6-4 2.6z"/><path d="M19.2 8.8V17a2.2 2.2 0 0 1-2.2 2.2H8.8"/></svg>
+    <span class="sr">동영상 · 미분류</span>
+  </button>
+  <button class="nav-btn" type="button" data-view="memo" id="navMemo" aria-label="메모">
+    <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><rect x="3.6" y="4.4" width="5" height="5" rx="1.5"/><path d="M11.8 6.9h8.6"/><rect x="3.6" y="14.6" width="5" height="5" rx="1.5"/><path d="M11.8 17.1h8.6"/></svg>
+    <span class="sr">메모</span>
+  </button>
+  <button class="nav-btn" type="button" data-view="profile" id="navProfile" aria-label="내 프로필">
+    <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><circle cx="12" cy="8.4" r="3.7"/><path d="M4.8 20.2c0-3.7 3.2-6.2 7.2-6.2s7.2 2.5 7.2 6.2"/></svg>
+    <span class="sr">내 프로필</span>
+  </button>
+</nav>
 
 <div class="scrim" id="scrim"></div>
 
@@ -177,6 +266,153 @@
   </div>
 </section>
 
+<!-- Memo editor -->
+<section class="sheet" id="memoSheet" role="dialog" aria-modal="true" aria-labelledby="memoTitle" aria-hidden="true">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <div class="head-text">
+        <h2 id="memoTitle">새 메모</h2>
+        <p class="sub" id="memoSub">생각을 짧게 적어 두세요</p>
+      </div>
+      <button class="icon-btn" data-close aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="field">
+      <label class="lab" for="mTitle">제목</label>
+      <input class="inp" id="mTitle" type="text" maxlength="80" placeholder="제목 (비워 두면 본문에서 가져와요)" autocomplete="off">
+    </div>
+    <div class="field">
+      <label class="lab" for="mText">메모</label>
+      <textarea class="inp area" id="mText" rows="7" placeholder="메모할 내용"></textarea>
+    </div>
+    <p class="err" id="mErr" hidden></p>
+    <div class="form-actions">
+      <button type="button" class="btn btn-line" data-close>취소</button>
+      <button type="button" class="btn btn-primary grow" id="mSave">저장</button>
+    </div>
+    <button type="button" class="btn btn-plain warn dt-del" id="mDel" hidden>메모 삭제</button>
+  </div>
+</section>
+
+<!-- AI voice memo -->
+<section class="sheet" id="voiceSheet" role="dialog" aria-modal="true" aria-labelledby="voiceTitle" aria-hidden="true">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <div class="head-text">
+        <h2 id="voiceTitle">AI 음성 메모</h2>
+        <p class="sub">말하면 받아 적고, 메모로 정리해요</p>
+      </div>
+      <button class="icon-btn" data-close aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <div class="voice-mic-wrap">
+      <button class="voice-mic" id="vMic" type="button" aria-label="녹음 시작" aria-pressed="false">
+        <svg class="mic-ico" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><rect x="9" y="3.2" width="6" height="10.4" rx="3"/><path d="M6 11.2a6 6 0 0 0 12 0M12 17.2V21"/></svg>
+        <svg class="stop-ico" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect x="8" y="8" width="8" height="8" rx="2" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <p class="voice-state" id="vState">버튼을 누르고 말해 주세요</p>
+    </div>
+
+    <label class="sr" for="vText">받아쓴 내용</label>
+    <textarea class="inp area voice-text" id="vText" rows="6" placeholder="여기에 받아쓰고, 직접 고쳐도 돼요"></textarea>
+    <p class="voice-hint" id="vHint">AI 정리용 Gemini 키는 <button type="button" class="linkish" id="vKeyLink">설정</button>에서 넣을 수 있어요. 키가 없으면 받아쓴 내용을 정리해 그대로 저장해요.</p>
+    <p class="err" id="vErr" hidden></p>
+    <div class="form-actions">
+      <button type="button" class="btn btn-line" data-close>취소</button>
+      <button type="button" class="btn btn-primary grow" id="vSave">메모에 저장</button>
+    </div>
+  </div>
+</section>
+
+<!-- Settings -->
+<section class="sheet" id="settingsSheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" aria-hidden="true">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <div class="head-text">
+        <h2 id="settingsTitle">설정</h2>
+        <p class="sub">이 기기와 비공개 저장소</p>
+      </div>
+      <button class="icon-btn" data-close aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <div class="set-rows">
+      <button type="button" class="set-row" data-set="sync">
+        <span class="set-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17"><path d="M7 12a5 5 0 0 1 5-5h4M17 12a5 5 0 0 1-5 5H8"/><path d="M13.5 4.5L16.5 7l-3 2.5M10.5 19.5L7.5 17l3-2.5"/></svg></span>
+        <span class="set-main"><span class="set-t">GitHub 동기화</span><span class="set-s" id="setSyncState">로컬 전용</span></span>
+        <span class="set-chev" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7"/></svg></span>
+      </button>
+      <button type="button" class="set-row" data-set="gemini">
+        <span class="set-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/></svg></span>
+        <span class="set-main"><span class="set-t">AI 음성 정리 (Gemini 키)</span><span class="set-s" id="setGeminiState">키 없음 · 받아쓴 그대로 저장</span></span>
+        <span class="set-chev" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7"/></svg></span>
+      </button>
+      <button type="button" class="set-row" data-set="export">
+        <span class="set-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17"><path d="M12 4v10M8 10.5l4 4 4-4M5 18.5h14"/></svg></span>
+        <span class="set-main"><span class="set-t">JSON으로 백업</span><span class="set-s">링크와 메모를 파일로</span></span>
+        <span class="set-chev" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7"/></svg></span>
+      </button>
+      <button type="button" class="set-row" data-set="import">
+        <span class="set-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17"><path d="M12 14V4M8 7.5l4-4 4 4M5 18.5h14"/></svg></span>
+        <span class="set-main"><span class="set-t">백업 가져오기</span><span class="set-s">JSON 파일에서</span></span>
+        <span class="set-chev" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7"/></svg></span>
+      </button>
+      <button type="button" class="set-row" data-set="install">
+        <span class="set-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17"><rect x="6" y="3" width="12" height="18" rx="2.6"/><path d="M10.5 18h3"/></svg></span>
+        <span class="set-main"><span class="set-t">홈 화면에 추가</span><span class="set-s">아이폰 Safari 공유 → 홈 화면에 추가</span></span>
+        <span class="set-chev" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7"/></svg></span>
+      </button>
+      <button type="button" class="set-row" data-set="about">
+        <span class="set-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17"><circle cx="12" cy="12" r="8.4"/><path d="M12 11v5.5M12 7.9v.2"/></svg></span>
+        <span class="set-main"><span class="set-t">앱 정보</span><span class="set-s">v5 · 쓰는 법</span></span>
+        <span class="set-chev" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7"/></svg></span>
+      </button>
+      <button type="button" class="set-row quiet" data-set="clearDone">
+        <span class="set-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17"><path d="M5 7h14M9.5 7V4.8h5V7M7 7l.8 12.2h8.4L17 7"/></svg></span>
+        <span class="set-main"><span class="set-t">완료 폴더 비우기</span><span class="set-s" id="setClearDone">완료한 항목을 지웁니다</span></span>
+        <span class="set-chev" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7"/></svg></span>
+      </button>
+    </div>
+  </div>
+</section>
+
+<!-- Gemini key -->
+<section class="sheet thin" id="geminiSheet" role="dialog" aria-modal="true" aria-labelledby="geminiTitle" aria-hidden="true">
+  <div class="sheet-in">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <div class="head-text">
+        <h2 id="geminiTitle">Gemini API 키</h2>
+        <p class="sub">AI 음성 메모를 정리할 때만 씁니다</p>
+      </div>
+      <button class="icon-btn" data-close aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="field">
+      <label class="lab" for="gKey">무료 키 (선택)</label>
+      <input class="inp" id="gKey" type="password" placeholder="AIza…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <p class="hint">
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>
+        <span>·</span><span>키는 이 브라우저에만 저장돼요</span>
+      </p>
+    </div>
+    <p class="err ok" id="gMsg" hidden></p>
+    <div class="form-actions">
+      <button type="button" class="btn btn-line" id="gClear">지우기</button>
+      <button type="button" class="btn btn-primary grow" id="gSave">저장</button>
+    </div>
+    <p class="sync-note">키가 없어도 음성 메모는 받아쓴 내용을 정리해 저장됩니다. 키를 넣으면 제목과 문장을 AI가 다듬어요.</p>
+  </div>
+</section>
+
 <!-- Confirm -->
 <section class="sheet thin" id="confirmSheet" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-hidden="true">
   <div class="sheet-in">
@@ -203,15 +439,19 @@
     <div class="info-body">
       <dl>
         <dt>담기</dt>
-        <dd>링크를 복사해 두고 <b>+</b>를 누르면 인박스에 바로 담기고, 미리보기가 뒤에서 채워집니다. 클립보드를 읽지 못하면 붙여넣기 화면이 대신 열립니다.</dd>
+        <dd>링크를 복사해 두고 <b>+</b>를 누르면 홈 피드에 바로 담기고, 미리보기가 뒤에서 채워집니다. 클립보드를 읽지 못하면 붙여넣기 화면이 대신 열립니다.</dd>
         <dt>분류</dt>
-        <dd>카드를 한 번 누르면 태그 칩이 나옵니다. 칩만 눌러 분류하고, 위쪽 태그로 모아 볼 수 있어요. <b>+ 새 태그</b>로 내 태그(예: 안산, 선물)를 만들고, <b>편집</b>을 누르면 칩에 × 가 붙어 지울 수 있습니다. 태그 목록은 동기화되어 사파리와 홈 화면 앱이 같은 칩을 봅니다.</dd>
-        <dt>흐름</dt>
-        <dd>대기 중에 쌓아 두고, 실제로 저장한 뒤 <b>저장 완료</b>를 눌러 어디에 저장했는지 표시하면 완료 폴더로 옮겨집니다.</dd>
+        <dd>카드를 한 번 누르면 태그 칩이 나옵니다. 칩만 눌러 분류하고, 홈 위쪽 태그로 모아 볼 수 있어요. <b>+ 새 태그</b>로 내 태그(예: 안산, 선물)를 만들고, <b>편집</b>을 누르면 칩에 × 가 붙어 지울 수 있습니다.</dd>
+        <dt>동영상</dt>
+        <dd>아직 태그를 붙이지 않은 링크만 모이는 곳이에요. 카드를 눌러 태그를 고르면 그 자리에서 정리됩니다.</dd>
+        <dt>메모</dt>
+        <dd>직접 쓰거나, 홈 오른쪽 아래 마이크를 눌러 말하면 받아 적어 메모로 저장합니다. Gemini 키를 넣어 두면 제목과 문장을 AI가 다듬고, 없으면 받아쓴 내용을 정리해 그대로 저장해요.</dd>
+        <dt>내 프로필</dt>
+        <dd>저장한 페이지와 메모 개수를 크게 보고, 폴더(태그)별 개수를 확인할 수 있어요. 폴더를 누르면 그 폴더의 항목만 보입니다.</dd>
         <dt>공유 링크</dt>
         <dd><code>?add=주소</code> 또는 <code>?url=주소&amp;title=제목</code>으로 열면 바로 담깁니다. 공유 텍스트에 섞인 링크도 찾아냅니다.</dd>
         <dt>저장 위치</dt>
-        <dd>기록은 이 브라우저 안(IndexedDB)에 저장되고, <b>··· → GitHub 동기화</b>를 켜면 비공개 저장소에도 함께 보관되어 사파리와 홈 화면 앱이 같은 목록을 봅니다. <b>··· → JSON으로 백업</b>으로 파일로도 남겨 두세요.</dd>
+        <dd>기록은 이 브라우저 안(IndexedDB)에 저장되고, <b>설정 → GitHub 동기화</b>를 켜면 비공개 저장소에도 함께 보관되어 사파리와 홈 화면 앱이 같은 목록을 봅니다.</dd>
         <dt>홈 화면</dt>
         <dd>아이폰 Safari에서 공유 → <b>홈 화면에 추가</b>를 누르면 앱처럼 열립니다.</dd>
       </dl>
@@ -261,16 +501,6 @@
   </div>
 </section>
 
-<div class="menu" id="menu" role="menu" hidden>
-  <button data-act="export" role="menuitem">JSON으로 백업</button>
-  <button data-act="import" role="menuitem">백업 가져오기</button>
-  <button data-act="sync" role="menuitem" id="menuSync">GitHub 동기화</button>
-  <div class="sep"></div>
-  <button data-act="install" role="menuitem">홈 화면에 추가</button>
-  <button data-act="about" role="menuitem">앱 정보</button>
-  <div class="sep"></div>
-  <button data-act="clearDone" class="quiet" role="menuitem" id="menuClearDone">완료 폴더 비우기</button>
-</div>
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 
 <div class="toast" id="toast" role="status" aria-live="polite">
@@ -278,6 +508,6 @@
   <button id="toastAct" hidden></button>
 </div>
 
-<script src="./assets/js/app.js?v=15"></script>
+<script src="./assets/js/app.js?v=16"></script>
 </body>
 </html>
